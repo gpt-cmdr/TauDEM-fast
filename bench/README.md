@@ -103,6 +103,20 @@ python parity.py run --impl cpp --impl rs --cases Base,Geographic,fts --tags d1 
 python parity.py run --impl cpp --impl rs --cases Base,Geographic,fts --tags d1 --rtol 0 --rs-arg=--mode --rs-arg=tiled
 ```
 
+The `d6` tag covers DinfFlowDir and AreaDinf, including two weighted inputs
+and the dual checked/unchecked output. Use a C++ build with commit
+`a6ba0f5` (double-precision VSLOPE). The one-rank C++ run supplies the
+deterministic geographic area reference.
+
+```powershell
+python parity.py run --impl cpp --impl rs --cases Base,fts,Geographic,sinmapsi,DinfConcLimAccum --tags d6 --skip-tags ogr mpi-geographic --rtol 0
+```
+
+For the real-terrain case, set `TAUDEM_DINF_SPRING_INPUTS` to a directory
+containing Spring Creek's filled grid as `fel.tif`. Run `--cases
+Dinf-SpringCreek --tags d6 --rtol 0` with both implementations. The full
+C++ flow-direction runs can take many minutes.
+
 ## Synthetic DEMs
 
 ```bash
