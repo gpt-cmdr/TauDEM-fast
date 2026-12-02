@@ -342,6 +342,18 @@ pub(crate) struct GridInfo {
     pub(crate) ft_per_unit: f64,
 }
 
+/// The CRS's metres per unit as fim-commander reads it: rasterio's
+/// `linear_units_factor` gives PROJ's US survey foot, 0.30480060960121924 m,
+/// where the WKT holds 0.304800609601219. Catchment `area_sqmi` uses it.
+fn exact_unit(metres: f64) -> f64 {
+    let us_foot = taudem_rs::cog::US_SURVEY_FOOT_METRES;
+    if (metres - us_foot).abs() < 1e-14 {
+        us_foot
+    } else {
+        metres
+    }
+}
+
 pub(crate) fn grid_info(fel: &Raster) -> Result<GridInfo> {
     let (width, height) = fel.dimensions();
     let gt = fel.geo_transform();
@@ -351,7 +363,7 @@ pub(crate) fn grid_info(fel: &Raster) -> Result<GridInfo> {
     }
     let metres_per_unit = crs
         .projection_params()
-        .map(|p| p.to_meter)
+        .map(|p| exact_unit(p.to_meter))
         .filter(|m| m.is_finite() && *m > 0.0)
         .ok_or("CRS_OR_UNITS_UNVERIFIED: projected CRS required")?;
     let (a, e) = (gt[1].abs(), gt[5].abs());
