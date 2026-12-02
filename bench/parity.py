@@ -25,12 +25,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import sys
 from pathlib import Path
 
 from taudem_bench_common import (Impl, copy_case, copy_with_sidecars, load_json, machine_info, run_measured,
                                  test_data_root, work_root)
 from rastercompare import compare, summary_line
+from streamnet_compare import compare_streamnet_output
 
 
 def _out_spec(o) -> tuple[str, float | None, float | None]:
@@ -45,10 +47,20 @@ def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, ar
     for cname in sel:
         case = cases[cname]
         folder = case["folder"]
-        src = data / "Input" / folder
+        source_env = case.get("input_dir_env")
+        if source_env and not os.environ.get(source_env):
+            rows.append({"impl": impl.label, "case": cname, "step": "-", "tool": "-",
+                         "output": "-", "status": "SKIP", "detail": f"set {source_env} to run"})
+            continue
+        src = Path(os.environ[source_env]) if source_env else data / "Input" / folder
         ref = data / "ReferenceResult" / folder
         wdir = work / impl.label / cname
-        copy_case(src, wdir)
+        if case.get("input_files"):
+            for f in case["input_files"]:
+                if not copy_with_sidecars(src, f, wdir):
+                    raise FileNotFoundError(f"input {f} missing from {src}")
+        else:
+            copy_case(src, wdir)
         for f in case.get("fixture_inputs", []):
             if not copy_with_sidecars(ref, f, wdir):
                 raise FileNotFoundError(f"fixture input {f} missing from {ref}")
@@ -64,6 +76,12 @@ def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, ar
                 continue
             if not impl.supports(step["tool"]):
                 rows.append({**base, "output": "-", "status": "SKIP", "detail": f"{impl.label} has no {step['tool']} (tools.json)"})
+                continue
+            if step.get("cpp_reference") and (
+                cpp_reference is None or not cpp_reference.supports(step["tool"])
+            ):
+                rows.append({**base, "output": "-", "status": "SKIP",
+                             "detail": "same-rank reference requires --impl cpp:<exe directory>"})
                 continue
             if args.inputs == "reference":
                 for f in step.get("ref_inputs", []):
@@ -87,6 +105,19 @@ def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, ar
                     f"{(generated.stderr or generated.stdout).strip()[-300:]}"
                 )
                 refs[name] = (path, engine.label, error)
+            if step.get("cpp_reference"):
+                ref_dir = (wdir / "_references" / step["id"]).resolve()
+                ref_dir.mkdir(parents=True, exist_ok=True)
+                names = {_out_spec(spec)[0] for spec in step["outputs"]}
+                ref_argv = [str(ref_dir / a) if a in names else a for a in step["argv"]]
+                ref_cmd, ref_env = cpp_reference.command(step["tool"], ref_argv, ranks)
+                generated = run_measured(ref_cmd, wdir, ref_env, timeout=args.timeout)
+                error = None if generated.returncode == 0 else (
+                    f"baseline exit {generated.returncode}: "
+                    f"{(generated.stderr or generated.stdout).strip()[-300:]}"
+                )
+                for name in names:
+                    refs[name] = (ref_dir / name, cpp_reference.label, error)
             argv = step["argv"] + (args.rs_arg if impl.kind == "rs" else [])
             cmd, env = impl.command(step["tool"], argv, ranks)
             res = run_measured(cmd, wdir, env, timeout=args.timeout)
@@ -108,12 +139,14 @@ def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, ar
                     row.update(status="NOREF", detail=f"no {refp}")
                 else:
                     try:
-                        c = compare(cand, refp, atol if atol is not None else args.atol,
-                                    rtol if rtol is not None else args.rtol)
+                        c = compare_streamnet_output(cand, refp) if step["tool"] == "streamnet" else None
+                        if c is None:
+                            c = compare(cand, refp, atol if atol is not None else args.atol,
+                                        rtol if rtol is not None else args.rtol)
                     except Exception as e:  # unreadable output etc.
                         row.update(status="ERROR", detail=f"compare failed: {e}")
                     else:
-                        row.update(status=c["status"], detail=summary_line(c), metrics={
+                        row.update(status=c["status"], detail=c["detail"] if "detail" in c else summary_line(c), metrics={
                             k: c.get(k) for k in ("width", "height", "dtype_a", "dtype_b", "nodata_a", "nodata_b",
                                                   "crs_a", "crs_b", "crs_equal", "transform_a", "transform_b",
                                                   "total_cells", "valid_both", "exact_match", "differing",

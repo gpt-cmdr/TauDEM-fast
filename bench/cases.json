@@ -1,6 +1,28 @@
 {
   "_comment": "Parity cases transcribed from TauDEM-Test-Data/Input/testall.bat. Each case copies Input/<folder> to a scratch dir and runs its steps in order. ref_inputs are files a step consumes that an earlier step produces: with --inputs reference (default) they are first overwritten from ReferenceResult/<folder>, so one tool's mismatch cannot cascade; with --inputs chain the produced file is used. outputs are compared with ReferenceResult/<folder>/<name>; an entry may be an object {name, atol, rtol} to override tolerances. fixture_inputs are always copied from ReferenceResult. A baseline output runs the named tool using the selected C++ implementation, or the current implementation if running Rust alone. tags allow filtering with --tags / --skip-tags.",
   "cases": {
+    "StreamNet-Logan": {
+      "folder": "streamnet_data",
+      "steps": [
+        {"id": "streamnet", "tool": "streamnet", "np": 1, "argv": ["-fel", "loganfel.tif", "-p", "loganp.tif", "-ad8", "loganad8.tif", "-src", "logansrc.tif", "-ord", "loganstreamnet-ord.tif", "-w", "loganstreamnet-w.tif", "-tree", "loganstreamnet-tree.dat", "-coord", "loganstreamnet-coord.dat", "-net", "loganstreamnet.shp"], "cpp_reference": true, "outputs": [{"name": "loganstreamnet-ord.tif", "atol": 0, "rtol": 0}, {"name": "loganstreamnet-w.tif", "atol": 0, "rtol": 0}, "loganstreamnet-tree.dat", "loganstreamnet-coord.dat", "loganstreamnet.shp"], "tags": ["d2", "ogr"]},
+        {"id": "streamnet-sw", "tool": "streamnet", "np": 1, "argv": ["-fel", "loganfel.tif", "-p", "loganp.tif", "-ad8", "loganad8.tif", "-src", "logansrc.tif", "-ord", "loganstreamnet-sw-ord.tif", "-w", "loganstreamnet-sw-w.tif", "-tree", "loganstreamnet-sw-tree.dat", "-coord", "loganstreamnet-sw-coord.dat", "-net", "loganstreamnet-sw.shp", "-sw"], "cpp_reference": true, "outputs": [{"name": "loganstreamnet-sw-ord.tif", "atol": 0, "rtol": 0}, {"name": "loganstreamnet-sw-w.tif", "atol": 0, "rtol": 0}, "loganstreamnet-sw-tree.dat", "loganstreamnet-sw-coord.dat", "loganstreamnet-sw.shp"], "tags": ["d2", "ogr"]}
+      ]
+    },
+    "StreamNet-EnoGeo": {
+      "folder": "Geographic",
+      "fixture_inputs": ["enogeofel.tif", "enogeop.tif", "enogeoad8.tif", "enogeosrc.tif"],
+      "steps": [
+        {"id": "streamnet", "tool": "streamnet", "np": 1, "argv": ["-fel", "enogeofel.tif", "-p", "enogeop.tif", "-ad8", "enogeoad8.tif", "-src", "enogeosrc.tif", "-ord", "enogeostreamnet-ord.tif", "-w", "enogeostreamnet-w.tif", "-tree", "enogeostreamnet-tree.dat", "-coord", "enogeostreamnet-coord.dat", "-net", "enogeostreamnet.shp"], "cpp_reference": true, "outputs": [{"name": "enogeostreamnet-ord.tif", "atol": 0, "rtol": 0}, {"name": "enogeostreamnet-w.tif", "atol": 0, "rtol": 0}, "enogeostreamnet-tree.dat", "enogeostreamnet-coord.dat", "enogeostreamnet.shp"], "tags": ["d2", "ogr"]}
+      ]
+    },
+    "StreamNet-SpringCreek": {
+      "folder": "SpringCreek",
+      "input_dir_env": "TAUDEM_STREAMNET_SPRING_INPUTS",
+      "input_files": ["fel.tif", "p.tif", "ad8.tif", "src.tif"],
+      "steps": [
+        {"id": "streamnet", "tool": "streamnet", "np": 1, "argv": ["-fel", "fel.tif", "-p", "p.tif", "-ad8", "ad8.tif", "-src", "src.tif", "-ord", "streamnet-ord.tif", "-w", "streamnet-w.tif", "-tree", "streamnet-tree.dat", "-coord", "streamnet-coord.dat", "-net", "streamnet.shp"], "cpp_reference": true, "outputs": [{"name": "streamnet-ord.tif", "atol": 0, "rtol": 0}, {"name": "streamnet-w.tif", "atol": 0, "rtol": 0}, "streamnet-tree.dat", "streamnet-coord.dat", "streamnet.shp"], "tags": ["d2", "ogr"]}
+      ]
+    },
     "Base": {
       "folder": "Base",
       "fixture_inputs": ["loganssa.tif"],

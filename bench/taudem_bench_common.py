@@ -140,6 +140,9 @@ class Impl:
             return [self.mpiexec, "-n", str(ranks), self._cpp_exe(name), *argv], env  # type: ignore[list-item]
         rs = self.tools_cfg.get("rs", {})
         cmd = [str(self.path), name, *argv]
+        rank_flag = self.tools_cfg["tools"][tool].get("rs_ranks_flag")
+        if rank_flag:
+            cmd += [rank_flag, str(ranks)]
         if ranks and rs.get("threads_flag"):
             cmd += [rs["threads_flag"], str(ranks)]
         if ranks and rs.get("threads_env"):
@@ -315,9 +318,12 @@ def copy_with_sidecars(src_dir: Path, name: str, dst_dir: Path) -> bool:
     if not src.exists():
         return False
     stem = Path(name).stem
+    sidecars = {".hdr", ".prj", ".aux", ".sgrd", ".rrd", ".ige"}
+    if src.suffix.lower() == ".shp":
+        sidecars.update({".shx", ".dbf", ".cpg"})
     for f in src_dir.iterdir():
         if f.is_file() and (f.name == name or f.name.startswith(name + ".") or f.stem == stem
-                            and f.suffix.lower() in {".hdr", ".prj", ".aux", ".sgrd", ".rrd", ".ige"}):
+                            and f.suffix.lower() in sidecars):
             (dst_dir / f.name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(f, dst_dir / f.name)
     return True
