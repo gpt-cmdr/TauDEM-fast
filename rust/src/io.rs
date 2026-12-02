@@ -127,6 +127,10 @@ impl Raster {
     }
 
     pub fn check_threshold_mask(&self, mask: &Self) -> Result<()> {
+        self.check_grid_spacing(mask, "threshold mask")
+    }
+
+    pub fn check_grid_spacing(&self, other: &Self, name: &str) -> Result<()> {
         // TauDEM compares dimensions and mid-row cell sizes. It indexes
         // the mask by row and column even if its origin or CRS differs.
         let spacing = |raster: &Self| {
@@ -140,13 +144,13 @@ impl Raster {
             }
         };
         let (dx, dy) = spacing(self);
-        let (mx, my) = spacing(mask);
-        if self.dimensions() != mask.dimensions()
+        let (mx, my) = spacing(other);
+        if self.dimensions() != other.dimensions()
             || (dx - mx).abs() > 1.0e-4
             || (dy - my).abs() > 1.0e-4
         {
             return Err(
-                "threshold mask must match the SSA raster's dimensions and cell sizes".into(),
+                format!("{name} must match the input raster's dimensions and cell sizes").into(),
             );
         }
         Ok(())

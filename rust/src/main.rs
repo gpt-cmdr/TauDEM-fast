@@ -27,7 +27,8 @@ use taudem_rs::profile::{self, CountingAlloc};
 use taudem_rs::threshold::{STREAM_NODATA, threshold};
 use taudem_rs::tiling::{ExecutionMode, ExecutionOptions, TileSpec, auto_tile_size};
 use taudem_rs::{
-    FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8, area_d8_dual, d8_steep, pit_remove,
+    ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8, area_d8_dual, area_dinf,
+    area_dinf_dual, d8_steep, dinf_flow, pit_remove,
 };
 use terrio::open_raster_lazy;
 
@@ -38,6 +39,8 @@ const HELP: &str = "\
 taudem-rs pitremove  -z DEM -fel FILLED [-4] [-depmask MASK]
 taudem-rs d8flowdir  -fel FILLED -p DIRECTIONS -sd8 SLOPE
 taudem-rs aread8     -p DIRECTIONS -ad8 AREA [-nc | --ad8-nc UNCHECKED] [--exact-area]
+taudem-rs dinfflowdir -fel FILLED -ang ANGLES -slp SLOPE
+taudem-rs areadinf   -ang ANGLES -sca AREA [-wg WEIGHTS] [-nc | --sca-nc UNCHECKED]
 taudem-rs threshold  -ssa AREA -src STREAMS [-thresh VALUE] [-mask MASK]
 taudem-rs streamnet  -fel FILLED -p DIRECTIONS -ad8 AREA -src STREAMS
                          -ord ORDER -tree TREE -coord COORD -net NETWORK.shp -w LABELS
@@ -46,12 +49,15 @@ taudem-rs pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 ARE
                          [-4] [-depmask MASK] [-nc | --ad8-nc UNCHECKED]
                          [-src STREAMS [-thresh VALUE]]
                          [--cog-dir DIR [--cell-area-sqft SQFT]]
+taudem-rs pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
+                         [-sca AREA] [-4] [-depmask MASK] [-nc | --sca-nc UNCHECKED]
 Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
 
 Raster inputs and outputs are GeoTIFFs. Pipeline computes area even without
 output paths. -nc disables edge-contamination checks. --ad8-nc writes
 unchecked area alongside the default checked -ad8 using one accumulation.
+D-infinity runs in memory. --sca-nc does the same for specific catchment area.
 Pipeline thresholds its primary area (checked unless -nc). Cutoff defaults
 to 100. Pipeline --cog-dir also writes fim-commander's Float32 COGs there
 (nodata -9999): filled_dem.tif, flow_direction.tif,
@@ -115,6 +121,8 @@ fn run(args: Vec<String>) -> Result<()> {
         "pitremove" => (&["-z", "-fel"], &["-4", "-depmask"]),
         "d8flowdir" => (&["-fel", "-p", "-sd8"], &[]),
         "aread8" => (&["-p", "-ad8"], &["-nc", "--ad8-nc", "--exact-area"]),
+        "dinfflowdir" => (&["-fel", "-ang", "-slp"], &[]),
+        "areadinf" => (&["-ang", "-sca"], &["-nc", "--sca-nc", "-wg"]),
         "threshold" => (&["-ssa", "-src"], &["-thresh", "-mask"]),
         "streamnet" => (
             &[
@@ -137,6 +145,11 @@ fn run(args: Vec<String>) -> Result<()> {
                 "-thresh",
                 "--cog-dir",
                 "--cell-area-sqft",
+                "--dinf",
+                "-ang",
+                "-slp",
+                "-sca",
+                "--sca-nc",
             ],
         ),
         _ => return Err(format!("unknown subcommand {command}\n{HELP}").into()),
@@ -155,6 +168,8 @@ fn run(args: Vec<String>) -> Result<()> {
                 && matches!(flag, "-o" | "-olyr" | "-olyrno" | "-netlyr")
             {
                 format!("{flag} is unsupported by taudem-rs streamnet")
+            } else if command == "areadinf" && matches!(flag, "-o" | "-lyrname" | "-lyrno") {
+                "areadinf does not support outlet-restricted accumulation (-o)".to_string()
             } else if matches!(flag, "-o" | "-wg" | "-sfdr") {
                 format!("{flag} is not supported in stage one")
             } else {
@@ -162,7 +177,7 @@ fn run(args: Vec<String>) -> Result<()> {
             }
             .into());
         }
-        let value = if matches!(flag, "-4" | "-nc" | "--exact-area" | "-sw") {
+        let value = if matches!(flag, "-4" | "-nc" | "--exact-area" | "-sw" | "--dinf") {
             ""
         } else {
             args.next()
@@ -201,6 +216,37 @@ fn run(args: Vec<String>) -> Result<()> {
     }
     if nc_path.is_some() && nc_path == options.get("-ad8").copied() {
         return Err("-ad8 and --ad8-nc require distinct output paths".into());
+    }
+    let dinf_pipeline = options.contains_key("--dinf");
+    let sca_nc = options.get("--sca-nc").copied();
+    if sca_nc.is_some() && options.contains_key("-nc") {
+        return Err(
+            "--sca-nc writes an unchecked output alongside the checked product; omit -nc".into(),
+        );
+    }
+    if sca_nc.is_some() && sca_nc == options.get("-sca").copied() {
+        return Err("-sca and --sca-nc require distinct output paths".into());
+    }
+    if command == "pipeline" {
+        let dinf_outputs = ["-ang", "-slp", "-sca", "--sca-nc"];
+        let d8_only = [
+            "-p",
+            "-sd8",
+            "-ad8",
+            "--ad8-nc",
+            "-src",
+            "-thresh",
+            "--cog-dir",
+            "--cell-area-sqft",
+        ];
+        if dinf_pipeline
+            && let Some(flag) = d8_only.iter().find(|flag| options.contains_key(**flag))
+        {
+            return Err(format!("{flag} requires the D8 pipeline").into());
+        }
+        if !dinf_pipeline && dinf_outputs.iter().any(|flag| options.contains_key(flag)) {
+            return Err("pipeline D-infinity outputs require --dinf".into());
+        }
     }
     if command == "pipeline" && options.contains_key("-thresh") && !options.contains_key("-src") {
         return Err("pipeline -thresh requires -src".into());
@@ -415,6 +461,57 @@ fn run(args: Vec<String>) -> Result<()> {
         std::hint::black_box(area);
         Ok::<(), Box<dyn std::error::Error>>(())
     };
+    let write_sca = |timings: &mut Timings,
+                     raster: &Raster,
+                     grid: Grid,
+                     angles: &[f32],
+                     nodata: f32,
+                     spacing: &[(f64, f64)],
+                     weights: Option<&[f32]>| {
+        let start = Instant::now();
+        let span = profile::span("areadinf");
+        let area = if sca_nc.is_some() && options.contains_key("-sca") {
+            let both = area_dinf_dual(grid, angles, nodata, spacing, weights);
+            drop(span);
+            timings.stage("AreaDinf", start);
+            output(
+                timings,
+                raster,
+                "--sca-nc",
+                Product::Float(&both.unchecked, SCALAR_NODATA),
+            )?;
+            let start = Instant::now();
+            let area = both.into_checked();
+            timings.add("AreaDinf masking", start.elapsed());
+            area
+        } else {
+            let area = area_dinf(
+                grid,
+                angles,
+                nodata,
+                spacing,
+                weights,
+                check_contamination && sca_nc.is_none(),
+            );
+            drop(span);
+            timings.stage("AreaDinf", start);
+            output(
+                timings,
+                raster,
+                "--sca-nc",
+                Product::Float(&area, SCALAR_NODATA),
+            )?;
+            area
+        };
+        output(
+            timings,
+            raster,
+            "-sca",
+            Product::Float(&area, SCALAR_NODATA),
+        )?;
+        std::hint::black_box(area);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
     if command == "streamnet" {
         cells = streamnet_cli::run(&options, &mut timings)?;
     } else if command == "threshold" {
@@ -508,8 +605,34 @@ fn run(args: Vec<String>) -> Result<()> {
         drop(reading);
         timings.read = total.elapsed();
         write_area(&mut timings, &raster, grid, &direction, None)?;
+    } else if command == "areadinf" {
+        let reading = profile::span("read");
+        let mut raster = Raster::open(options["-ang"])?;
+        let grid = raster.grid()?;
+        cells = grid.cells() as u64;
+        let angles = raster.elevations()?;
+        let spacing = raster.spacing()?;
+        let weights = options
+            .get("-wg")
+            .map(|path| -> Result<_> {
+                let mut weights = Raster::open(path)?;
+                raster.check_grid_spacing(&weights, "AreaDinf weights")?;
+                weights.elevations()
+            })
+            .transpose()?;
+        drop(reading);
+        timings.read = total.elapsed();
+        write_sca(
+            &mut timings,
+            &raster,
+            grid,
+            &angles,
+            raster.nodata(),
+            &spacing,
+            weights.as_deref(),
+        )?;
     } else {
-        let fill = command != "d8flowdir";
+        let fill = !matches!(command, "d8flowdir" | "dinfflowdir");
         let mut valid: Vec<u64> = Vec::new();
         let reading = profile::span("read");
         let mut raster = Raster::open(options[if fill { "-z" } else { "-fel" }])?;
@@ -579,7 +702,44 @@ fn run(args: Vec<String>) -> Result<()> {
                     timings.add("COG valid cells", start.elapsed());
                 }
             }
-            if command != "pitremove" {
+            if dinf_pipeline || command == "dinfflowdir" {
+                let start = Instant::now();
+                let span = profile::span("dinfflowdir");
+                let flow = dinf_flow(
+                    grid,
+                    elevations,
+                    if fill { FEL_NODATA } else { nodata },
+                    &spacing,
+                    options.contains_key("-slp"),
+                );
+                drop(span);
+                timings.stage("DinfFlowDir", start);
+                if let Some(slope) = flow.slope {
+                    output(
+                        &mut timings,
+                        &raster,
+                        "-slp",
+                        Product::Float(&slope, SCALAR_NODATA),
+                    )?;
+                }
+                output(
+                    &mut timings,
+                    &raster,
+                    "-ang",
+                    Product::Float(&flow.angle, ANGLE_NODATA),
+                )?;
+                if dinf_pipeline {
+                    write_sca(
+                        &mut timings,
+                        &raster,
+                        grid,
+                        &flow.angle,
+                        ANGLE_NODATA,
+                        &spacing,
+                        None,
+                    )?;
+                }
+            } else if command != "pitremove" {
                 let start = Instant::now();
                 let span = profile::span("d8flowdir.steep");
                 let steep = d8_steep(
@@ -676,6 +836,14 @@ fn in_memory_bytes(command: &str, cells: u64, has_mask: bool) -> u64 {
     let per_cell = match command {
         "pitremove" => 6.5 + if has_mask { 1.0 } else { 0.0 },
         "aread8" => 7.5,
+        "dinfflowdir" => 40.0,
+        "areadinf" => {
+            if has_mask {
+                22.0
+            } else {
+                18.0
+            }
+        }
         "threshold" => {
             if has_mask {
                 10.0
@@ -703,7 +871,9 @@ fn wants_tiled(
         return Ok(false);
     }
     let exact = options.contains_key("--exact-area");
+    let dinf = options.contains_key("--dinf") || matches!(command, "dinfflowdir" | "areadinf");
     match execution.mode {
+        ExecutionMode::Tiled if dinf => Err("D-infinity requires in-memory execution".into()),
         ExecutionMode::Tiled => Ok(true),
         ExecutionMode::InMemory if exact => {
             Err("--exact-area requires tiled execution (--mode tiled or auto)".into())
@@ -712,8 +882,9 @@ fn wants_tiled(
         ExecutionMode::Auto if exact => Ok(true),
         ExecutionMode::Auto => {
             let input = options[match command {
-                "d8flowdir" => "-fel",
+                "d8flowdir" | "dinfflowdir" => "-fel",
                 "aread8" => "-p",
+                "areadinf" => "-ang",
                 "threshold" => "-ssa",
                 _ => "-z",
             }];
@@ -721,16 +892,30 @@ fn wants_tiled(
                 open_raster_lazy(input).map_err(|error| format!("opening {input}: {error}"))?;
             let cells = raster.width() as u64 * raster.height() as u64;
             let estimate = in_memory_bytes(
-                command,
+                if options.contains_key("--dinf") {
+                    "dinfflowdir"
+                } else {
+                    command
+                },
                 cells,
-                options.contains_key("-depmask") || options.contains_key("-mask"),
+                options.contains_key("-depmask")
+                    || options.contains_key("-mask")
+                    || options.contains_key("-wg"),
             );
-            let tiled = cells > u64::from(u32::MAX) || estimate > execution.memory_budget();
+            let budget = execution.memory_budget();
+            let tiled = cells > u64::from(u32::MAX) || estimate > budget;
+            if tiled && dinf {
+                return Err(format!(
+                    "D-infinity exceeds the in-memory cell limit or memory budget (estimated {:.0} MiB, budget {:.0} MiB); tiled D-infinity is unavailable",
+                    estimate as f64 / (1u64 << 20) as f64,
+                    budget as f64 / (1u64 << 20) as f64,
+                ).into());
+            }
             println!(
                 "Mode: {} (in-memory estimate {:.0} MiB, budget {:.0} MiB)",
                 if tiled { "tiled" } else { "in-memory" },
                 estimate as f64 / (1u64 << 20) as f64,
-                execution.memory_budget() as f64 / (1u64 << 20) as f64
+                budget as f64 / (1u64 << 20) as f64
             );
             Ok(tiled)
         }

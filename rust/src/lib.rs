@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! In-memory PitRemove, D8FlowDir, and AreaD8 kernels for TauDEM, and the
-//! tiled, out-of-core AreaD8 ([`area_tiled`]).
+//! TauDEM raster and delineation kernels, including in-memory D-infinity
+//! and tiled, out-of-core D8.
 
 pub mod aoi;
 mod area;
 pub mod area_tiled;
+mod areadinf;
 pub mod cog;
 mod d8;
 pub mod d8_tiled;
+mod dinf;
 mod flood;
 pub mod pipeline_tiled;
 pub mod pitremove_tiled;
@@ -19,7 +21,9 @@ pub mod threshold;
 pub mod tiling;
 
 pub use area::{DualArea, area_d8, area_d8_dual};
+pub use areadinf::{DualDinfArea, area_dinf, area_dinf_dual};
 pub use d8::{D8Result, SteepFlow, Surface, d8_flow, d8_steep};
+pub use dinf::{ANGLE_NODATA, DinfResult, dinf_flow};
 pub use flood::{MAX_TILE, pit_remove, pit_remove_with_tiles};
 
 pub const FEL_NODATA: f32 = -3.0e38;
