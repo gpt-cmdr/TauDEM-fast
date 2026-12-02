@@ -32,7 +32,7 @@ bottlenecks drove that tail:
 
 ## Changes
 
-### Terrio ([PR #52](https://github.com/CLB-Engineering-Corporation/terrio/pull/52), `1d2ce3f14246d35a4e97498ade1fdfe9bc61b59d`)
+### Terrio ([PR #52](https://github.com/CLB-Engineering-Corporation/terrio/pull/52), `fbf19572be73091449bcc5a30b041023e3024ec5`)
 
 - **Whole-chunk TIFF LZW (`crates/terrio/src/drivers/tiff_lzw.rs`)**: Added an
   epoch-tagged 64K two-byte `pairs` table, an epoch-tagged direct-mapped 8-byte
@@ -240,9 +240,11 @@ Checked on 2026-12-02:
 
 - **Terrio fork**: Advances the `CLB-Engineering-Corporation/terrio` git pin
   from `00c61e45979ab0d68064fd781a3562dbd9144219` (PR #51) to
-  `1d2ce3f14246d35a4e97498ade1fdfe9bc61b59d`
+  `fbf19572be73091449bcc5a30b041023e3024ec5`
   ([PR #52](https://github.com/CLB-Engineering-Corporation/terrio/pull/52),
-  based cleanly on fork `main` `ac63dbc2`), retaining `terrio 0.10.0` and
+  based cleanly on fork `main` `ac63dbc2`, with review follow-up `fbf19572`
+  making `pixel::copy_native_bytes` length checking unconditional after the
+  benchmarked `1d2ce3f1` run), retaining `terrio 0.10.0` and
   `terrio-crs 0.3.0`. Upstream `opengeos/terrio` latest release is `v0.11.0`
   (published 2026-12-01), whose LZW improvement is on the decode/read path and
   does not include the streaming COG writer optimizations in fork PRs #51–#52.
