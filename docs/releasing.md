@@ -74,7 +74,13 @@ directories because they record run-specific provenance and timings.
 ## Assemble release assets
 
 Copy the Windows archive, Linux archive, and corresponding-source archive
-into one directory. Create and verify the combined hashes from that directory.
+into one directory. Use the Windows script to assemble the checksum file.
+
+```powershell
+./scripts/release/build-release.ps1 -OutputDir ./dist -ChecksumsOnly
+```
+
+On Linux you can create the same file and verify it from the asset directory.
 
 ```sh
 sha256sum taudem-fast-v0.1.0-x86_64-pc-windows-msvc.zip \

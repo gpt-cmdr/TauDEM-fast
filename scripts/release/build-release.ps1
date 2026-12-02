@@ -2,7 +2,8 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [string]$OutputDir = (Join-Path $PSScriptRoot '../../dist')
+    [string]$OutputDir = (Join-Path $PSScriptRoot '../../dist'),
+    [switch]$ChecksumsOnly
 )
 
 Set-StrictMode -Version Latest
@@ -24,7 +25,23 @@ $metadata = cargo $toolchain metadata --manifest-path $manifest --no-deps --lock
 $version = ($metadata.packages | Where-Object name -eq 'taudem-fast').version
 $targetDir = $metadata.target_directory
 $output = (New-Item -ItemType Directory -Path $OutputDir -Force).FullName
-$archive = Join-Path $output "taudem-fast-v$version-$target.zip"
+$name = "taudem-fast-v$version"
+if ($ChecksumsOnly) {
+    $assetNames = @(
+        "$name-$target.zip"
+        "$name-x86_64-unknown-linux-musl.tar.gz"
+        "$name-source.tar.gz"
+    )
+    $lines = foreach ($asset in $assetNames) {
+        $digest = Get-FileHash -LiteralPath (Join-Path $output $asset) -Algorithm SHA256
+        "$($digest.Hash.ToLowerInvariant())  $asset"
+    }
+    $checksums = Join-Path $output "SHA256SUMS"
+    [IO.File]::WriteAllText($checksums, ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
+    Get-Content -LiteralPath $checksums
+    return
+}
+$archive = Join-Path $output "$name-$target.zip"
 
 $previousFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 $previousRevision = $env:TAUDEM_FAST_GIT_SHA

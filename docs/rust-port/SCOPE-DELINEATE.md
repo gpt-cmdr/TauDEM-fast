@@ -551,8 +551,8 @@ Concrete fixes are scoped in **WP-D7**.
 - **Engine Selection & Schema:**
   - Extend `d8_engine` (or introduce `delineate_engine` while preserving backward-compatible `d8_engine` enum):
     - `"taudem-cpp"`: legacy full C++/MPI + Python normalization.
-    - `"taudem-fast"`: existing PR #676 hybrid (Rust D8 steps + C++/MPI Threshold/StreamNet + Python normalization).
-    - `"taudem-fast-full"` (recommended name; or `"taudem-fast-full"`): single `taudem-fast delineate` invocation replacing ALL TauDEM MPI binaries AND Python `read_taudem_outputs` / `delineation_edge_qa` / `write_delineation_artifacts`!
+    - `"taudem-rs"`: existing PR #676 hybrid (Rust D8 steps + C++/MPI Threshold/StreamNet + Python normalization).
+    - `"taudem-rs-full"` (recommended name; or `"taudem-fast-full"`): single `taudem-fast delineate` invocation replacing ALL TauDEM MPI binaries AND Python `read_taudem_outputs` / `delineation_edge_qa` / `write_delineation_artifacts`!
   - Require `d8_max_memory_mib` (or `max_memory_mib`) when `taudem-rs-full` is selected, forwarded as `--max-memory <N>M`.
   - Pass `--emulate-ranks <mpi_ranks>` (default `8`), `--stream-threshold-cells <computed>`, `--flow-direction-method <d8|dinfinity>`, `--write-native-rasters` (for HUC8 clip compatibility), `--profile-json`, `--receipt-json`.
 - **What Stays in Python (Explicit Boundary):**
