@@ -90,6 +90,17 @@ python parity.py run --impl cpp:$HOME/TauDEM/build/src --impl rs:../rust/target/
   `cases.json` that use the tool then run for rs. To add a case, copy the matching
   line from `testall.bat` into `cases.json`.
 
+The `d1` tag covers Threshold and dual AreaD8 on Base, Geographic and fts.
+With a C++ implementation selected, the harness generates unchecked baselines
+using C++ `AreaD8 -nc` on the same direction grids. A Rust-only run uses the
+standalone Rust `aread8 -nc` as its baseline. Checked area and Threshold are
+compared with the shipped raster references.
+
+```powershell
+python parity.py run --impl cpp --impl rs --cases Base,Geographic,fts --tags d1 --rtol 0
+python parity.py run --impl cpp --impl rs --cases Base,Geographic,fts --tags d1 --rtol 0 --rs-arg=--mode --rs-arg=tiled
+```
+
 ## Synthetic DEMs
 
 ```bash

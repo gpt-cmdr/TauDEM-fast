@@ -1,8 +1,9 @@
 {
-  "_comment": "Parity cases transcribed from TauDEM-Test-Data/Input/testall.bat. Each case copies Input/<folder> to a scratch dir and runs its steps in order. ref_inputs are files a step consumes that an earlier step produces: with --inputs reference (default) they are first overwritten from ReferenceResult/<folder>, so one tool's mismatch cannot cascade; with --inputs chain the produced file is used. outputs are compared with ReferenceResult/<folder>/<name>; an entry may be an object {name, atol, rtol} to override tolerances. tags allow filtering with --tags / --skip-tags.",
+  "_comment": "Parity cases transcribed from TauDEM-Test-Data/Input/testall.bat. Each case copies Input/<folder> to a scratch dir and runs its steps in order. ref_inputs are files a step consumes that an earlier step produces: with --inputs reference (default) they are first overwritten from ReferenceResult/<folder>, so one tool's mismatch cannot cascade; with --inputs chain the produced file is used. outputs are compared with ReferenceResult/<folder>/<name>; an entry may be an object {name, atol, rtol} to override tolerances. fixture_inputs are always copied from ReferenceResult. A baseline output runs the named tool using the selected C++ implementation, or the current implementation if running Rust alone. tags allow filtering with --tags / --skip-tags.",
   "cases": {
     "Base": {
       "folder": "Base",
+      "fixture_inputs": ["loganssa.tif"],
       "steps": [
         {"id": "pitremove-positional", "tool": "pitremove", "np": 3, "argv": ["logan.tif"], "outputs": ["loganfel.tif"], "tags": ["positional"]},
         {"id": "pitremove-explicit", "tool": "pitremove", "np": 3, "argv": ["-z", "logan.tif", "-fel", "loganfel.tif"], "outputs": ["loganfel.tif"], "tags": ["explicit"]},
@@ -19,7 +20,9 @@
         {"id": "pitremove-int16-lzw-explicit", "tool": "pitremove", "np": 8, "argv": ["-z", "MED_01_01.tif", "-fel", "MED_01_01fel.tif"], "outputs": ["MED_01_01fel.tif"], "tags": ["explicit", "int16"]},
         {"id": "pitremove-vrt", "tool": "pitremove", "np": 8, "argv": ["-z", "LoganVRT/output.vrt", "-fel", "loganvrtfel.tif"], "outputs": ["loganvrtfel.tif"], "tags": ["formats"]},
         {"id": "pitremove-img", "tool": "pitremove", "np": 8, "argv": ["-z", "loganIMG/logan.img", "-fel", "loganimgfel.tif"], "outputs": ["loganimgfel.tif"], "tags": ["formats"]},
-        {"id": "pitremove-esrigrid", "tool": "pitremove", "np": 8, "argv": ["-z", "loganESRIGRID/logan", "-fel", "loganesrigridfel.tif"], "outputs": ["loganesrigridfel.tif"], "tags": ["formats"]}
+        {"id": "pitremove-esrigrid", "tool": "pitremove", "np": 8, "argv": ["-z", "loganESRIGRID/logan", "-fel", "loganesrigridfel.tif"], "outputs": ["loganesrigridfel.tif"], "tags": ["formats"]},
+        {"id": "aread8-dual", "tool": "aread8-dual", "np": 4, "argv": ["-p", "loganp.tif", "-ad8", "loganad8.tif", "--ad8-nc", "loganad8nc.tif"], "ref_inputs": ["loganp.tif"], "outputs": ["loganad8.tif", {"name": "loganad8nc.tif", "baseline": {"tool": "aread8", "argv": ["-p", "loganp.tif", "-ad8", "{output}", "-nc"]}}], "tags": ["d1"]},
+        {"id": "threshold", "tool": "threshold", "np": 4, "argv": ["-ssa", "loganssa.tif", "-src", "logansrc.tif", "-thresh", "180"], "outputs": ["logansrc.tif"], "tags": ["d1"]}
       ]
     },
     "fts": {
@@ -30,18 +33,23 @@
         {"id": "d8flowdir", "tool": "d8flowdir", "np": 4, "argv": ["fs_small.tif"], "ref_inputs": ["fs_smallfel.tif"], "outputs": ["fs_smallp.tif", "fs_smallsd8.tif"], "tags": ["positional"]},
         {"id": "d8flowdir-explicit", "tool": "d8flowdir", "np": 4, "argv": ["-fel", "fs_smallfel.tif", "-p", "fs_smallp.tif", "-sd8", "fs_smallsd8.tif"], "ref_inputs": ["fs_smallfel.tif"], "outputs": ["fs_smallp.tif", "fs_smallsd8.tif"], "tags": ["explicit"]},
         {"id": "aread8", "tool": "aread8", "np": 1, "argv": ["fs_small.tif"], "ref_inputs": ["fs_smallp.tif"], "outputs": ["fs_smallad8.tif"], "tags": ["positional"]}
-        ,{"id": "aread8-explicit", "tool": "aread8", "np": 1, "argv": ["-p", "fs_smallp.tif", "-ad8", "fs_smallad8.tif"], "ref_inputs": ["fs_smallp.tif"], "outputs": ["fs_smallad8.tif"], "tags": ["explicit"]}
+        ,{"id": "aread8-explicit", "tool": "aread8", "np": 1, "argv": ["-p", "fs_smallp.tif", "-ad8", "fs_smallad8.tif"], "ref_inputs": ["fs_smallp.tif"], "outputs": ["fs_smallad8.tif"], "tags": ["explicit"]},
+        {"id": "aread8-dual", "tool": "aread8-dual", "np": 4, "argv": ["-p", "fs_smallp.tif", "-ad8", "fs_smallad8.tif", "--ad8-nc", "fs_smallad8nc.tif"], "ref_inputs": ["fs_smallp.tif"], "outputs": ["fs_smallad8.tif", {"name": "fs_smallad8nc.tif", "baseline": {"tool": "aread8", "argv": ["-p", "fs_smallp.tif", "-ad8", "{output}", "-nc"]}}], "tags": ["d1"]},
+        {"id": "threshold", "tool": "threshold", "np": 4, "argv": ["-ssa", "fs_smallad8.tif", "-src", "fs_smallsrc.tif", "-thresh", "500"], "ref_inputs": ["fs_smallad8.tif"], "outputs": ["fs_smallsrc.tif"], "tags": ["d1"]}
       ]
     },
     "Geographic": {
       "folder": "Geographic",
+      "fixture_inputs": ["enogeossa.tif"],
       "steps": [
         {"id": "pitremove", "tool": "pitremove", "np": 3, "argv": ["enogeo.tif"], "outputs": ["enogeofel.tif"], "tags": ["positional", "geographic"]},
         {"id": "pitremove-explicit", "tool": "pitremove", "np": 3, "argv": ["-z", "enogeo.tif", "-fel", "enogeofel.tif"], "outputs": ["enogeofel.tif"], "tags": ["explicit", "geographic"]},
         {"id": "d8flowdir", "tool": "d8flowdir", "np": 5, "argv": ["-p", "enogeop.tif", "-sd8", "enogeosd8.tif", "-fel", "enogeofel.tif"], "ref_inputs": ["enogeofel.tif"], "outputs": ["enogeop.tif", "enogeosd8.tif"], "tags": ["geographic"]},
         {"id": "aread8-positional", "tool": "aread8", "np": 4, "argv": ["enogeo.tif"], "ref_inputs": ["enogeop.tif"], "outputs": ["enogeoad8.tif"], "tags": ["positional", "geographic"]},
         {"id": "aread8-explicit", "tool": "aread8", "np": 4, "argv": ["-p", "enogeop.tif", "-ad8", "enogeoad8.tif"], "ref_inputs": ["enogeop.tif"], "outputs": ["enogeoad8.tif"], "tags": ["explicit", "geographic"]},
-        {"id": "aread8-outlets", "tool": "aread8", "np": 7, "argv": ["-p", "enogeop.tif", "-o", "Outlets.shp", "-ad8", "enogeoad8o.tif"], "ref_inputs": ["enogeop.tif"], "outputs": ["enogeoad8o.tif"], "tags": ["ogr", "geographic"]}
+        {"id": "aread8-outlets", "tool": "aread8", "np": 7, "argv": ["-p", "enogeop.tif", "-o", "Outlets.shp", "-ad8", "enogeoad8o.tif"], "ref_inputs": ["enogeop.tif"], "outputs": ["enogeoad8o.tif"], "tags": ["ogr", "geographic"]},
+        {"id": "aread8-dual", "tool": "aread8-dual", "np": 4, "argv": ["-p", "enogeop.tif", "-ad8", "enogeoad8.tif", "--ad8-nc", "enogeoad8nc.tif"], "ref_inputs": ["enogeop.tif"], "outputs": ["enogeoad8.tif", {"name": "enogeoad8nc.tif", "baseline": {"tool": "aread8", "argv": ["-p", "enogeop.tif", "-ad8", "{output}", "-nc"]}}], "tags": ["d1"]},
+        {"id": "threshold", "tool": "threshold", "np": 4, "argv": ["-ssa", "enogeossa.tif", "-src", "enogeosrc.tif", "-thresh", "180"], "outputs": ["enogeosrc.tif"], "tags": ["d1"]}
       ]
     },
     "gridtypes": {

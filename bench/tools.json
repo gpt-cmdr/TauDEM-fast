@@ -4,10 +4,11 @@
     "pitremove":           {"cpp": "PitRemove",           "rs": "pitremove"},
     "d8flowdir":           {"cpp": "D8FlowDir",           "rs": "d8flowdir"},
     "aread8":              {"cpp": "AreaD8",              "rs": "aread8"},
+    "aread8-dual":         {"cpp": null,                  "rs": "aread8"},
     "dinfflowdir":         {"cpp": "DinfFlowDir",         "rs": null},
     "areadinf":            {"cpp": "AreaDinf",            "rs": null},
     "d8flowpathextremeup": {"cpp": "D8FlowPathExtremeUp", "rs": null},
-    "threshold":           {"cpp": "Threshold",           "rs": null},
+    "threshold":           {"cpp": "Threshold",           "rs": "threshold"},
     "gridnet":             {"cpp": "GridNet",             "rs": null}
   },
   "rs": {

@@ -39,7 +39,8 @@ def _out_spec(o) -> tuple[str, float | None, float | None]:
     return o["name"], o.get("atol"), o.get("rtol")
 
 
-def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, args) -> list[dict]:
+def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, args,
+             cpp_reference: Impl | None) -> list[dict]:
     rows: list[dict] = []
     for cname in sel:
         case = cases[cname]
@@ -48,6 +49,9 @@ def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, ar
         ref = data / "ReferenceResult" / folder
         wdir = work / impl.label / cname
         copy_case(src, wdir)
+        for f in case.get("fixture_inputs", []):
+            if not copy_with_sidecars(ref, f, wdir):
+                raise FileNotFoundError(f"fixture input {f} missing from {ref}")
         for step in case["steps"]:
             tags = set(step.get("tags", []))
             base = {"impl": impl.label, "case": cname, "step": step["id"], "tool": step["tool"]}
@@ -66,7 +70,25 @@ def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, ar
                     if not copy_with_sidecars(ref, f, wdir):
                         rows.append({**base, "output": f, "status": "ERROR", "detail": "reference input missing"})
             ranks = args.np or step.get("np", 1)
-            cmd, env = impl.command(step["tool"], step["argv"], ranks)
+            refs = {}
+            for spec in step["outputs"]:
+                if not isinstance(spec, dict) or "baseline" not in spec:
+                    continue
+                name = spec["name"]
+                baseline = spec["baseline"]
+                engine = cpp_reference or impl
+                path = (wdir / "_references" / step["id"] / name).resolve()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                argv = [str(path) if arg == "{output}" else arg for arg in baseline["argv"]]
+                cmd, env = engine.command(baseline["tool"], argv, ranks)
+                generated = run_measured(cmd, wdir, env, timeout=args.timeout)
+                error = None if generated.returncode == 0 and path.exists() else (
+                    f"baseline exit {generated.returncode}: "
+                    f"{(generated.stderr or generated.stdout).strip()[-300:]}"
+                )
+                refs[name] = (path, engine.label, error)
+            argv = step["argv"] + (args.rs_arg if impl.kind == "rs" else [])
+            cmd, env = impl.command(step["tool"], argv, ranks)
             res = run_measured(cmd, wdir, env, timeout=args.timeout)
             base.update(ranks=ranks, wall_s=round(res.wall_s, 3), rc=res.returncode, cmd=" ".join(res.cmd))
             if args.verbose:
@@ -74,9 +96,11 @@ def run_impl(impl: Impl, cases: dict, sel: list[str], data: Path, work: Path, ar
             for o in step["outputs"]:
                 name, atol, rtol = _out_spec(o)
                 cand = wdir / name
-                refp = ref / name
-                row = {**base, "output": name}
-                if res.returncode != 0 and not cand.exists():
+                refp, ref_impl, baseline_error = refs.get(name, (ref / name, "TauDEM-Test-Data", None))
+                row = {**base, "output": name, "reference": ref_impl}
+                if baseline_error:
+                    row.update(status="ERROR", detail=baseline_error)
+                elif res.returncode != 0 and not cand.exists():
                     row.update(status="ERROR", detail=f"exit {res.returncode}: {(res.stderr or res.stdout).strip()[-300:]}")
                 elif not cand.exists():
                     row.update(status="MISSING", detail="output not produced")
@@ -137,13 +161,14 @@ def cmd_run(args) -> int:
         if c not in cases:
             sys.exit(f"unknown case {c!r}; known: {', '.join(cases)}")
     impls = [Impl.parse(s, tools_cfg, args.mpiexec) for s in (args.impl or ["cpp"])]
+    cpp_reference = next((im for im in impls if im.kind == "cpp" and im.available()), None)
     rows: list[dict] = []
     for im in impls:
         if not im.available():
             print(f"[{im.label}] not found at {im.path}; skipping", file=sys.stderr)
             rows.append({"impl": im.label, "case": "-", "step": "-", "tool": "-", "output": "-", "status": "UNAVAILABLE", "detail": str(im.path)})
             continue
-        rows += run_impl(im, cases, sel, data, work, args)
+        rows += run_impl(im, cases, sel, data, work, args, cpp_reference)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     meta = {"generated": dt.datetime.now().isoformat(timespec="seconds"), "data": str(data), "inputs": args.inputs,
             "atol": args.atol, "rtol": args.rtol, "impls": [i.describe() for i in impls], "machine": machine_info()}
@@ -189,6 +214,8 @@ def main() -> int:
     r.add_argument("--tools", nargs="*", help="only steps using these canonical tools")
     r.add_argument("--tags", nargs="*", help="only steps carrying one of these tags")
     r.add_argument("--skip-tags", nargs="*", help="skip steps carrying one of these tags (e.g. ogr filegdb)")
+    r.add_argument("--rs-arg", action="append", default=[],
+                   help="append a Rust CLI argument (repeat, e.g. --rs-arg=--mode --rs-arg=tiled)")
     r.add_argument("--inputs", choices=["reference", "chain"], default="reference")
     r.add_argument("--np", type=int, help="override every step's rank/thread count")
     r.add_argument("--atol", type=float, default=0.0)
