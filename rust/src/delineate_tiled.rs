@@ -112,47 +112,55 @@ pub(crate) fn run(
             natives,
         )
     };
-    let mut plan = layout(execution)?;
-    let (tw, th) = plan.spec.tile_size();
-    let bands = band_bytes(&raster, tw, th);
+    let preferred = layout(execution)?;
+    let reader_bytes = |spec: TileSpec| {
+        let (tw, th) = spec.tile_size();
+        band_bytes(&raster, tw, th)
+    };
+    let dinf_perimeter = |spec| {
+        if maps_d8 {
+            0
+        } else {
+            dinf_tiled::perimeter_bytes(spec)
+        }
+    };
     let writer_bytes = cog::streaming_bytes(width);
     let budget = execution.memory_budget();
-    let cog_slots = if 8 * writer_bytes <= budget { 2 } else { 1 };
     let max_samples = (budget / 2 / STREAM_BYTES_PER_SAMPLE) as usize;
     let resident = 64 * max_samples as u64;
-    let dinf_perimeter = if maps_d8 {
-        0
-    } else {
-        dinf_tiled::perimeter_bytes(plan.spec)
+    let plan_for = |slots| -> Result<PipelinePlan> {
+        let reserve = reader_bytes(preferred.spec)
+            + slots * writer_bytes
+            + resident
+            + dinf_perimeter(preferred.spec);
+        let reduced_budget = budget
+            .checked_sub(reserve)
+            .ok_or("--max-memory is too small for delineate's reader and COG buffers")?;
+        let mut plan = layout(&ExecutionOptions {
+            max_memory: Some(reduced_budget),
+            ..execution.clone()
+        })?;
+        plan.budget = budget;
+        plan.reserve_bytes += reader_bytes(plan.spec) + resident + dinf_perimeter(plan.spec);
+        plan.writer_bytes += slots * writer_bytes;
+        let committed = plan.reserve_bytes
+            + plan.perimeter_bytes
+            + plan.writer_bytes
+            + plan.workers as u64 * plan.worker_bytes;
+        if !maps_d8 {
+            plan.cache_bytes = plan.cache_bytes.min(budget.saturating_sub(committed));
+        }
+        if committed + plan.cache_bytes > budget {
+            return Err("--max-memory is too small for the delineate tile plan".into());
+        }
+        Ok(plan)
     };
-    let reserve = bands + cog_slots * writer_bytes + resident + dinf_perimeter;
-    let reduced = ExecutionOptions {
-        max_memory: Some(
-            budget
-                .checked_sub(reserve)
-                .ok_or("--max-memory is too small for delineate's reader and COG buffers")?,
-        ),
-        ..execution.clone()
+    let prefer_two = 4 * writer_bytes <= budget;
+    let (cog_slots, plan) = match prefer_two.then(|| plan_for(2)) {
+        Some(Ok(plan)) => (2, plan),
+        _ => (1, plan_for(1)?),
     };
-    plan = layout(&reduced)?;
-    let (tw, th) = plan.spec.tile_size();
-    let bands = band_bytes(&raster, tw, th);
-    plan.budget = budget;
-    plan.reserve_bytes += bands + resident;
-    if !maps_d8 {
-        plan.reserve_bytes += dinf_tiled::perimeter_bytes(plan.spec);
-    }
-    plan.writer_bytes += cog_slots * writer_bytes;
-    let committed = plan.reserve_bytes
-        + plan.perimeter_bytes
-        + plan.writer_bytes
-        + plan.workers as u64 * plan.worker_bytes;
-    if !maps_d8 {
-        plan.cache_bytes = plan.cache_bytes.min(budget.saturating_sub(committed));
-    }
-    if committed + plan.cache_bytes > budget {
-        return Err("--max-memory is too small for the delineate tile plan".into());
-    }
+    let early_directions = maps_d8 && cog_slots > 1;
     report_plan(&plan);
 
     let header = context.header.clone();
@@ -220,7 +228,14 @@ pub(crate) fn run(
             f64::from(STREAM_NODATA),
         )?;
         let cache = TileCache::new(execution.cache_config(plan.cache_bytes));
-        let cogs = Cogs::create(&cog_request, &header, spec, &cache, cog_slots as usize)?;
+        let cogs = Cogs::create(
+            &cog_request,
+            &header,
+            spec,
+            &cache,
+            cog_slots as usize,
+            maps_d8,
+        )?;
         let store_options = StoreOptions {
             initial: Tier::Compressed,
             ..StoreOptions::default()
@@ -265,8 +280,7 @@ pub(crate) fn run(
                 .unwrap_or_else(|p| p.into_inner())
                 .push(buffer);
         };
-        let directions_sink =
-            |id: TileId, data: &[u8]| cogs.p.submit_map(id, data, cog::direction_value);
+        let directions_sink = |id: TileId, data: &[u8]| cogs.p.submit_codes(id, data);
         let p_sink = |id: TileId, data: &[u8]| {
             let rect = spec.rect(id);
             if let Some(out) = &p_out {
@@ -275,9 +289,9 @@ pub(crate) fn run(
                 give_back(codes);
                 result?;
             }
-            // A second slot can write final directions while later flats
-            // resolve. With one slot, stage the directions in Pass D.
-            if maps_d8 && cog_slots == 2 {
+            // Stage directions as soon as they settle when there is room
+            // for their writer while the filled DEM is still draining.
+            if early_directions {
                 directions_sink(id, data)?;
             }
             Ok(())
@@ -357,14 +371,12 @@ pub(crate) fn run(
                 out.writer.submit_region(rect, checked)?;
             }
             if maps_d8 {
-                cogs.edge.submit_with(id, |values| {
-                    values.extend(
-                        valid_cells
-                            .iter()
-                            .zip(checked)
-                            .map(|(&v, &a)| cog::edge_value(v != 0, a)),
-                    );
-                })?;
+                let flags: Vec<_> = valid_cells
+                    .iter()
+                    .zip(checked)
+                    .map(|(&valid, &area)| cog::edge_code(valid != 0, area))
+                    .collect();
+                cogs.edge.submit_codes(id, &flags)?;
             }
             Ok(())
         };
@@ -374,7 +386,7 @@ pub(crate) fn run(
             p: Some(&p_sink),
             ad8: Some(&ad8_sink),
             ad8_nc: None,
-            directions: (maps_d8 && cog_slots == 1).then_some(&directions_sink as _),
+            directions: (maps_d8 && !early_directions).then_some(&directions_sink as _),
             edge: Some(&edge_sink),
         };
         let outcome = pipeline_tiled_in_with_codes(

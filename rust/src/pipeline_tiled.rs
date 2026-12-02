@@ -679,19 +679,21 @@ pub fn pipeline_tiled_in_with_codes(
     // Pass E: final areas, in reverse of Pass D's order (see the module
     // documentation), each tile's codes dropped after their last use.
     let last = StoredDirections::new(codes, &code_borders, retain_codes.is_none());
-    // The checked area goes to the edge sink, with the tile's valid cells,
-    // and to the primary sink unless that is unchecked.
+    // Submit the primary accumulation before the edge flags so its writer
+    // can start as soon as a row is ready.
     let checked = |id: TileId, rect: Rect, data: &[f32]| -> Result<()> {
+        if let Some(sink) = sinks.ad8
+            && !primary_unchecked
+        {
+            sink(id, rect, data)?;
+        }
         if let (Some(sink), Some(valid)) = (sinks.edge, &valid) {
             let mask = valid
                 .take(id)?
                 .ok_or_else(|| Error::Invalid(format!("no valid cells kept for {id:?}")))?;
             sink(id, rect, data, &mask)?;
         }
-        match sinks.ad8 {
-            Some(sink) if !primary_unchecked => sink(id, rect, data),
-            _ => Ok(()),
-        }
+        Ok(())
     };
     let unchecked = |id: TileId, rect: Rect, data: &[f32]| -> Result<()> {
         if primary_unchecked && let Some(sink) = sinks.ad8 {

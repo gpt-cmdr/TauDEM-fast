@@ -110,15 +110,18 @@ pub(super) fn write_products(
         }
         area_cog.submit_map(id, primary, |a| units.accumulation(a))?;
         let mut valid = coverage.take(id)?.ok_or_else(missing)?;
-        edge_cog.submit_with(id, |values| {
-            values.extend(valid.iter_mut().zip(checked).map(|(v, a)| {
+        let flags: Vec<_> = valid
+            .iter_mut()
+            .zip(checked)
+            .map(|(v, a)| {
                 let is_valid = *v & VALID != 0;
                 if is_valid && a == SCALAR_NODATA {
                     *v |= EDGE;
                 }
-                cog::edge_value(is_valid, a)
-            }));
-        })?;
+                cog::edge_code(is_valid, a)
+            })
+            .collect();
+        edge_cog.submit_codes(id, &flags)?;
         coverage.put_owned(id, valid)?;
     }
     Native::finish(angle_out, "dinf_angle")?;

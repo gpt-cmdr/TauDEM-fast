@@ -118,10 +118,16 @@ pub fn accumulation_value(area: f32, sqmi_per_cell: f64) -> f32 {
 /// checked area.
 #[inline]
 pub fn edge_value(valid: bool, checked_area: f32) -> f32 {
-    match (valid, checked_area == SCALAR_NODATA) {
-        (false, _) => COG_NODATA,
-        (true, true) => 1.0,
-        (true, false) => 0.0,
+    direction_value(edge_code(valid, checked_area))
+}
+
+/// Edge flags in the scratch cache, with the same nodata code as directions.
+#[inline]
+pub fn edge_code(valid: bool, checked_area: f32) -> u8 {
+    if valid {
+        u8::from(checked_area == SCALAR_NODATA)
+    } else {
+        DIRECTION_NODATA
     }
 }
 
@@ -445,6 +451,16 @@ impl CogFile {
         Ok(())
     }
 
+    /// Gives a completed slab to the writer for overview generation and compression.
+    fn write_slab(&mut self, slab: Vec<f32>) -> Result<()> {
+        debug_assert!(slab.len().is_multiple_of(self.width));
+        let rows = slab.len() / self.width;
+        self.writer
+            .write_rows_owned(RasterData::F32(slab), rows, None)?;
+        self.rows += rows;
+        Ok(())
+    }
+
     /// Writes every row: `fill(first_row, slab)` fills slabs of up to 512
     /// rows from the top.
     pub fn write_with(&mut self, mut fill: impl FnMut(usize, &mut [f32])) -> Result<()> {
@@ -478,8 +494,8 @@ impl CogFile {
 /// once all its tiles are in and the rows above it are written.
 ///
 /// With `streaming`, a background thread writes each row of tiles as soon
-/// as it can, so that the writing (terrio computes a COG's overviews on the
-/// thread that gives it rows) overlaps the passes that follow. Otherwise
+/// as it can, so Terrio's tile compression and overview work overlap the
+/// passes that follow. Otherwise
 /// the tiles are compressed at once and everything is written by
 /// [`Self::finish`] (a product whose tiles come late or out of order,
 /// written once the other COGs are done).
@@ -488,9 +504,14 @@ pub struct CogTiles {
     writer: Option<std::thread::JoinHandle<Result<()>>>,
 }
 
+enum SlabCache {
+    Floats(TileStore<f32>),
+    Codes(TileStore<u8>),
+}
+
 struct Shared {
     spec: TileSpec,
-    store: TileStore<f32>,
+    store: SlabCache,
     name: String,
     streaming: bool,
     slots: Option<Arc<WriterSlots>>,
@@ -504,13 +525,8 @@ struct Shared {
     failed: AtomicBool,
     /// The next row of tiles to write.
     next: AtomicUsize,
-    out: Mutex<Out>,
+    file: Mutex<Option<CogFile>>,
     buffers: Mutex<Vec<Vec<f32>>>,
-}
-
-struct Out {
-    file: Option<CogFile>,
-    slab: Vec<f32>,
 }
 
 impl std::fmt::Debug for CogTiles {
@@ -534,6 +550,30 @@ impl CogTiles {
         streaming: bool,
         slots: Option<Arc<WriterSlots>>,
     ) -> Result<Self> {
+        Self::create(file, spec, cache, name, streaming, slots, false)
+    }
+
+    /// Stages byte codes and expands them to Float32 when a slab is ready.
+    /// Supply the tile cores with [`Self::submit_codes`].
+    pub fn new_codes(
+        file: CogFile,
+        spec: TileSpec,
+        cache: &TileCache,
+        name: &str,
+        slots: Option<Arc<WriterSlots>>,
+    ) -> Result<Self> {
+        Self::create(file, spec, cache, name, true, slots, true)
+    }
+
+    fn create(
+        file: CogFile,
+        spec: TileSpec,
+        cache: &TileCache,
+        name: &str,
+        streaming: bool,
+        slots: Option<Arc<WriterSlots>>,
+        codes: bool,
+    ) -> Result<Self> {
         if (file.width, file.height) != (spec.raster_width(), spec.raster_height()) {
             return Err(Error::Invalid(format!(
                 "{}: a {}x{} COG for a {}x{} tile grid",
@@ -544,17 +584,20 @@ impl CogTiles {
                 spec.raster_height()
             )));
         }
-        let store = cache.store::<f32>(
-            &format!("cog.{name}"),
-            StoreOptions {
-                initial: if streaming {
-                    Tier::Ram
-                } else {
-                    Tier::Compressed
-                },
-                ..StoreOptions::default()
+        let layer = format!("cog.{name}");
+        let options = StoreOptions {
+            initial: if streaming {
+                Tier::Ram
+            } else {
+                Tier::Compressed
             },
-        );
+            ..StoreOptions::default()
+        };
+        let store = if codes {
+            SlabCache::Codes(cache.store(&layer, options))
+        } else {
+            SlabCache::Floats(cache.store(&layer, options))
+        };
         let remaining = vec![spec.tiles_x() as usize; spec.tiles_y() as usize];
         let shared = Arc::new(Shared {
             spec,
@@ -567,10 +610,7 @@ impl CogTiles {
             closed: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             next: AtomicUsize::new(0),
-            out: Mutex::new(Out {
-                file: Some(file),
-                slab: Vec::new(),
-            }),
+            file: Mutex::new(Some(file)),
             buffers: Mutex::new(Vec::new()),
         });
         let writer = if streaming {
@@ -620,36 +660,29 @@ impl CogTiles {
 
     fn submit_core(&self, id: TileId, core: Cow<'_, [f32]>) -> Result<()> {
         let shared = &*self.shared;
-        if shared.failed.load(Ordering::Acquire) {
-            return Err(Error::Invalid("an earlier COG write failed".into()));
+        let rect = shared.check_tile(id, core.len())?;
+        let SlabCache::Floats(store) = &shared.store else {
+            return Err(Error::Invalid("the COG expects byte codes".into()));
+        };
+        match core {
+            Cow::Owned(data) => {
+                debug_assert_eq!(shared.slabs_per_tile(), 1);
+                store.put_owned(id, data)?;
+            }
+            Cow::Borrowed(data) => shared.stage_slabs(store, id, rect.width, data)?,
         }
-        let rect = shared.spec.rect(id);
-        if core.len() != rect.width * rect.height {
-            return Err(Error::Invalid(format!(
-                "tile {id:?}: {} values for a {}x{} core",
-                core.len(),
-                rect.width,
-                rect.height
-            )));
-        }
-        // Store each slab separately so even tall processing tiles are
-        // decoded only once. Slabs are indexed within their processing row.
-        let slabs = shared.spec.tile_size().1.div_ceil(COG_BLOCK);
-        for (n, data) in core.chunks(rect.width * COG_BLOCK).enumerate() {
-            shared.store.put(
-                TileId::new(id.tx, (id.ty as usize * slabs + n) as u32),
-                data,
-            )?;
-        }
-        let mut remaining = lock(&shared.remaining);
-        let row = &mut remaining[id.ty as usize];
-        *row = row
-            .checked_sub(1)
-            .ok_or_else(|| Error::Invalid(format!("tile {id:?} given twice")))?;
-        if *row == 0 {
-            shared.ready.notify_all();
-        }
-        Ok(())
+        shared.complete_tile(id)
+    }
+
+    /// Gives one row-major tile of byte codes. Condenses nodata as 255.
+    pub fn submit_codes(&self, id: TileId, core: &[u8]) -> Result<()> {
+        let shared = &*self.shared;
+        let rect = shared.check_tile(id, core.len())?;
+        let SlabCache::Codes(store) = &shared.store else {
+            return Err(Error::Invalid("the COG expects Float32 values".into()));
+        };
+        shared.stage_slabs(store, id, rect.width, core)?;
+        shared.complete_tile(id)
     }
 
     /// Writes the remaining rows of tiles and lays the file out. Every tile
@@ -688,6 +721,51 @@ impl Drop for CogTiles {
 }
 
 impl Shared {
+    fn check_tile(&self, id: TileId, len: usize) -> Result<crate::tiling::Rect> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err(Error::Invalid("an earlier COG write failed".into()));
+        }
+        let rect = self.spec.rect(id);
+        if len != rect.width * rect.height {
+            return Err(Error::Invalid(format!(
+                "tile {id:?}: {len} values for a {}x{} core",
+                rect.width, rect.height
+            )));
+        }
+        Ok(rect)
+    }
+
+    fn slabs_per_tile(&self) -> usize {
+        self.spec.tile_size().1.div_ceil(COG_BLOCK)
+    }
+
+    /// Store each slab separately so a tall tile is decoded once per slab.
+    fn stage_slabs<T: crate::tiling::TileElement>(
+        &self,
+        store: &TileStore<T>,
+        id: TileId,
+        width: usize,
+        core: &[T],
+    ) -> Result<()> {
+        let first = id.ty as usize * self.slabs_per_tile();
+        for (n, slab) in core.chunks(width * COG_BLOCK).enumerate() {
+            store.put(TileId::new(id.tx, (first + n) as u32), slab)?;
+        }
+        Ok(())
+    }
+
+    fn complete_tile(&self, id: TileId) -> Result<()> {
+        let mut remaining = lock(&self.remaining);
+        let row = &mut remaining[id.ty as usize];
+        *row = row
+            .checked_sub(1)
+            .ok_or_else(|| Error::Invalid(format!("tile {id:?} given twice")))?;
+        if *row == 0 {
+            self.ready.notify_all();
+        }
+        Ok(())
+    }
+
     fn close(&self) {
         let _remaining = lock(&self.remaining);
         self.closed.store(true, Ordering::Release);
@@ -759,8 +837,7 @@ impl Shared {
     }
 
     fn finish_file(&self) -> Result<()> {
-        let mut out = lock(&self.out);
-        let Some(file) = out.file.take() else {
+        let Some(file) = lock(&self.file).take() else {
             return Ok(());
         };
         let written = self.next.load(Ordering::Acquire);
@@ -771,8 +848,6 @@ impl Shared {
                 self.spec.tiles_y()
             )));
         }
-        out.slab = Vec::new();
-        drop(out);
         let start = std::time::Instant::now();
         let result = file.finish();
         crate::profile::count_named(
@@ -792,47 +867,57 @@ impl Shared {
 
     fn write_next(&self) -> Result<()> {
         let ty = self.next.load(Ordering::Acquire);
-        self.write_band(&mut lock(&self.out), ty)?;
+        let mut file = lock(&self.file);
+        self.write_band(file.as_mut().expect("open until finished"), ty)?;
         self.next.store(ty + 1, Ordering::Release);
         Ok(())
     }
 
-    fn write_band(&self, out: &mut Out, ty: usize) -> Result<()> {
+    fn write_band(&self, file: &mut CogFile, ty: usize) -> Result<()> {
         let spec = &self.spec;
         let width = spec.raster_width();
         let (_, th) = spec.tile_size();
         let height = th.min(spec.raster_height() - ty * th);
-        let slabs = th.div_ceil(COG_BLOCK);
-        let Out { file, slab } = out;
-        let file = file.as_mut().expect("open until finished");
+        let slabs = self.slabs_per_tile();
         let mut assemble = std::time::Duration::ZERO;
         let mut encode = std::time::Duration::ZERO;
         for (n, first) in (0..height).step_by(COG_BLOCK).enumerate() {
             let start = std::time::Instant::now();
             let rows = (height - first).min(COG_BLOCK);
-            slab.resize(rows * width, 0.0);
+            let mut slab = vec![0.0; rows * width];
             for tx in 0..spec.tiles_x() {
                 let rect = spec.rect(TileId::new(tx, ty as u32));
                 let id = TileId::new(tx, (ty * slabs + n) as u32);
-                let tile = self
-                    .store
-                    .take(id)?
-                    .ok_or_else(|| Error::Invalid(format!("missing COG slab {id:?}")))?;
-                for r in 0..rows {
-                    let from = r * rect.width;
-                    let to = r * width + rect.x;
-                    slab[to..to + rect.width].copy_from_slice(&tile[from..from + rect.width]);
-                }
-                if slabs == 1 {
-                    let mut buffers = lock(&self.buffers);
-                    if buffers.len() < 2 {
-                        buffers.push(tile);
+                let rows = slab
+                    .chunks_exact_mut(width)
+                    .map(|r| &mut r[rect.x..rect.x + rect.width]);
+                let missing = || Error::Invalid(format!("missing COG slab {id:?}"));
+                match &self.store {
+                    SlabCache::Floats(store) => {
+                        let tile = store.take(id)?.ok_or_else(missing)?;
+                        for (dst, src) in rows.zip(tile.chunks_exact(rect.width)) {
+                            dst.copy_from_slice(src);
+                        }
+                        if slabs == 1 {
+                            let mut buffers = lock(&self.buffers);
+                            if buffers.len() < 2 {
+                                buffers.push(tile);
+                            }
+                        }
+                    }
+                    SlabCache::Codes(store) => {
+                        let tile = store.take(id)?.ok_or_else(missing)?;
+                        for (dst, src) in rows.zip(tile.chunks_exact(rect.width)) {
+                            for (v, &code) in dst.iter_mut().zip(src) {
+                                *v = direction_value(code);
+                            }
+                        }
                     }
                 }
             }
             assemble += start.elapsed();
             let start = std::time::Instant::now();
-            file.write_rows(slab)?;
+            file.write_slab(slab)?;
             encode += start.elapsed();
         }
         for (kind, elapsed) in [("assemble_us", assemble), ("encode_us", encode)] {

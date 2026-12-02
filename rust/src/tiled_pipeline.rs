@@ -81,6 +81,7 @@ impl Cogs {
         spec: TileSpec,
         cache: &TileCache,
         slots: usize,
+        maps_d8: bool,
     ) -> Result<Self> {
         let header = cog::cog_header(header);
         let slots = cog::WriterSlots::new(slots);
@@ -88,14 +89,17 @@ impl Cogs {
             let path = request.dir.join(product.file_name());
             let file = CogFile::create(&path, &header)
                 .map_err(|error| format!("writing {}: {error}", path.display()))?;
-            Ok(CogTiles::new(
-                file,
-                spec,
-                cache,
-                product.name(),
-                true,
-                Some(slots.clone()),
-            )?)
+            let name = product.name();
+            let slots = Some(slots.clone());
+            Ok(match product {
+                CogProduct::EdgeContamination => {
+                    CogTiles::new_codes(file, spec, cache, name, slots)?
+                }
+                CogProduct::FlowDirection if maps_d8 => {
+                    CogTiles::new_codes(file, spec, cache, name, slots)?
+                }
+                _ => CogTiles::new(file, spec, cache, name, true, slots)?,
+            })
         };
         // Give the background writers all four products as soon as their
         // tiles are ready, including the two produced together in Pass E.
@@ -254,7 +258,7 @@ pub fn run(
         let src = writer::<i16>(flags, "-src", &header, &plan, f64::from(STREAM_NODATA))?;
         let cache = TileCache::new(execution.cache_config(plan.cache_bytes));
         let cogs = cog
-            .map(|request| Cogs::create(request, &header, spec, &cache, cog_slots as usize))
+            .map(|request| Cogs::create(request, &header, spec, &cache, cog_slots as usize, true))
             .transpose()?;
         let fel_sink = fel.as_ref().map(|o| o.writer.sink());
         let sd8_sink = sd8.as_ref().map(|o| o.writer.sink());
@@ -273,18 +277,16 @@ pub fn run(
         };
         let directions_out = |id: TileId, data: &[u8]| {
             let cogs = cogs.as_ref().expect("COG products");
-            cogs.p.submit_map(id, data, cog::direction_value)
+            cogs.p.submit_codes(id, data)
         };
         let edge_out = |id: TileId, _: Rect, checked: &[f32], valid: &[u8]| {
             let cogs = cogs.as_ref().expect("COG products");
-            cogs.edge.submit_with(id, |values| {
-                values.extend(
-                    valid
-                        .iter()
-                        .zip(checked)
-                        .map(|(&valid, &area)| cog::edge_value(valid != 0, area)),
-                );
-            })
+            let flags: Vec<_> = valid
+                .iter()
+                .zip(checked)
+                .map(|(&valid, &area)| cog::edge_code(valid != 0, area))
+                .collect();
+            cogs.edge.submit_codes(id, &flags)
         };
         let sd8_out = |id: TileId, data: &[f32]| {
             sd8_sink
