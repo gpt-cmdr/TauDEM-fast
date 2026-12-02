@@ -160,7 +160,6 @@ pub(crate) fn run(
         Some(Ok(plan)) => (2, plan),
         _ => (1, plan_for(1)?),
     };
-    let early_directions = maps_d8 && cog_slots > 1;
     report_plan(&plan);
 
     let header = context.header.clone();
@@ -289,9 +288,9 @@ pub(crate) fn run(
                 give_back(codes);
                 result?;
             }
-            // Stage directions as soon as they settle when there is room
-            // for their writer while the filled DEM is still draining.
-            if early_directions {
+            // Byte-coded directions can stage in the bounded cache while
+            // their writer waits for its slot.
+            if maps_d8 {
                 directions_sink(id, data)?;
             }
             Ok(())
@@ -386,7 +385,7 @@ pub(crate) fn run(
             p: Some(&p_sink),
             ad8: Some(&ad8_sink),
             ad8_nc: None,
-            directions: (maps_d8 && !early_directions).then_some(&directions_sink as _),
+            directions: None,
             edge: Some(&edge_sink),
         };
         let outcome = pipeline_tiled_in_with_codes(
