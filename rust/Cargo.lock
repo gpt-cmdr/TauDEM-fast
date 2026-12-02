@@ -1460,7 +1460,7 @@ dependencies = [
 [[package]]
 name = "terrio"
 version = "0.10.0"
-source = "git+https://github.com/CLB-Engineering-Corporation/terrio?rev=fbf19572be73091449bcc5a30b041023e3024ec5#fbf19572be73091449bcc5a30b041023e3024ec5"
+source = "git+https://github.com/CLB-Engineering-Corporation/terrio?rev=a2bc99859cba4d97d5412a7c4485eabfda5ab3a4#a2bc99859cba4d97d5412a7c4485eabfda5ab3a4"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1508,7 +1508,7 @@ dependencies = [
 [[package]]
 name = "terrio-crs"
 version = "0.3.0"
-source = "git+https://github.com/CLB-Engineering-Corporation/terrio?rev=fbf19572be73091449bcc5a30b041023e3024ec5#fbf19572be73091449bcc5a30b041023e3024ec5"
+source = "git+https://github.com/CLB-Engineering-Corporation/terrio?rev=a2bc99859cba4d97d5412a7c4485eabfda5ab3a4#a2bc99859cba4d97d5412a7c4485eabfda5ab3a4"
 dependencies = [
  "geographiclib-rs",
  "libc",
