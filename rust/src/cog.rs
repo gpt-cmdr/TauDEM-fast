@@ -661,6 +661,10 @@ impl CogTiles {
             writer
                 .join()
                 .map_err(|_| Error::Invalid("the COG writer thread panicked".into()))??;
+            // A complete background writer has already laid out the file.
+            // An incomplete writer reports the missing rows without
+            // competing for a slot held by another product.
+            return shared.finish_file();
         }
         let _slot = shared.acquire_slot();
         shared.drain()?;
