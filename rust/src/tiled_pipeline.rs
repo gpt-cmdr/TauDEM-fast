@@ -84,52 +84,62 @@ impl Cogs {
     ) -> Result<Self> {
         let header = cog::cog_header(header);
         let slots = cog::WriterSlots::new(slots);
-        let tiles = |product: CogProduct, streaming: bool| -> Result<CogTiles> {
+        let tiles = |product: CogProduct| -> Result<CogTiles> {
             let path = request.dir.join(product.file_name());
             let file = CogFile::create(&path, &header)
                 .map_err(|error| format!("writing {}: {error}", path.display()))?;
-            let slots = streaming.then(|| slots.clone());
             Ok(CogTiles::new(
                 file,
                 spec,
                 cache,
                 product.name(),
-                streaming,
-                slots,
+                true,
+                Some(slots.clone()),
             )?)
         };
-        // Filled elevations stream from Pass B, directions from Pass D and
-        // areas from Pass E, each on its own writer thread that overlaps the
-        // following passes; edge contamination, also from Pass E, waits
-        // compressed in the cache and is written last.
+        // Give the background writers all four products as soon as their
+        // tiles are ready, including the two produced together in Pass E.
         Ok(Self {
-            fel: tiles(CogProduct::FilledDem, true)?,
-            p: tiles(CogProduct::FlowDirection, true)?,
-            area: tiles(CogProduct::FlowAccumulationSqmi, true)?,
-            edge: tiles(CogProduct::EdgeContamination, false)?,
+            fel: tiles(CogProduct::FilledDem)?,
+            p: tiles(CogProduct::FlowDirection)?,
+            area: tiles(CogProduct::FlowAccumulationSqmi)?,
+            edge: tiles(CogProduct::EdgeContamination)?,
         })
     }
 
-    pub(crate) fn finish(self) -> Result<()> {
-        for (tiles, product) in [
-            (self.fel, CogProduct::FilledDem),
-            (self.p, CogProduct::FlowDirection),
-            (self.area, CogProduct::FlowAccumulationSqmi),
-            (self.edge, CogProduct::EdgeContamination),
-        ] {
-            let span = profile::span(format!("write.cog.{}", product.name()));
-            let start = Instant::now();
-            tiles
-                .finish()
-                .map_err(|error| format!("writing {}: {error}", product.file_name()))?;
-            drop(span);
-            profile::count_named(
-                &format!("write.cog.{}.finish_us", product.name()),
-                start.elapsed().as_micros() as u64,
-            );
-        }
-        Ok(())
+    pub(crate) fn split(self) -> (CogTiles, [(CogTiles, CogProduct); 3]) {
+        (
+            self.fel,
+            [
+                (self.p, CogProduct::FlowDirection),
+                (self.area, CogProduct::FlowAccumulationSqmi),
+                (self.edge, CogProduct::EdgeContamination),
+            ],
+        )
     }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        let (fel, rest) = self.split();
+        finish_cogs(std::iter::once((fel, CogProduct::FilledDem)).chain(rest))
+    }
+}
+
+pub(crate) fn finish_cogs(
+    products: impl IntoIterator<Item = (CogTiles, CogProduct)>,
+) -> Result<()> {
+    for (tiles, product) in products {
+        let span = profile::span(format!("write.cog.{}", product.name()));
+        let start = Instant::now();
+        tiles
+            .finish()
+            .map_err(|error| format!("writing {}: {error}", product.file_name()))?;
+        drop(span);
+        profile::count_named(
+            &format!("write.cog.{}.finish_us", product.name()),
+            start.elapsed().as_micros() as u64,
+        );
+    }
+    Ok(())
 }
 
 fn finish<T: RasterElement + Default>(output: Option<Output<T>>, name: &str) -> Result<()> {

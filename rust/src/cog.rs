@@ -23,6 +23,7 @@
 //! tiles in 512-row slabs. In memory, [`CogFile::write_with`] fills the slabs from whole
 //! grids.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -350,13 +351,21 @@ impl WriterSlots {
         })
     }
 
-    fn acquire(&self) -> SlotGuard<'_> {
+    fn acquire(&self, cancelled: &AtomicBool) -> Option<SlotGuard<'_>> {
         let mut free = lock(&self.free);
-        while *free == 0 {
+        while *free == 0 && !cancelled.load(Ordering::Acquire) {
             free = self.released.wait(free).unwrap_or_else(|p| p.into_inner());
         }
+        if cancelled.load(Ordering::Acquire) {
+            return None;
+        }
         *free -= 1;
-        SlotGuard(self)
+        Some(SlotGuard(self))
+    }
+
+    fn wake_cancelled(&self) {
+        let _free = lock(&self.free);
+        self.released.notify_all();
     }
 }
 
@@ -482,6 +491,7 @@ pub struct CogTiles {
 struct Shared {
     spec: TileSpec,
     store: TileStore<f32>,
+    name: String,
     streaming: bool,
     slots: Option<Arc<WriterSlots>>,
     /// Tiles still missing in each row of tiles.
@@ -501,7 +511,6 @@ struct Shared {
 struct Out {
     file: Option<CogFile>,
     slab: Vec<f32>,
-    tile: Vec<f32>,
 }
 
 impl std::fmt::Debug for CogTiles {
@@ -550,6 +559,7 @@ impl CogTiles {
         let shared = Arc::new(Shared {
             spec,
             store,
+            name: name.to_owned(),
             streaming,
             slots,
             remaining: Mutex::new(remaining),
@@ -560,7 +570,6 @@ impl CogTiles {
             out: Mutex::new(Out {
                 file: Some(file),
                 slab: Vec::new(),
-                tile: Vec::new(),
             }),
             buffers: Mutex::new(Vec::new()),
         });
@@ -595,13 +604,21 @@ impl CogTiles {
         let mut buffer = lock(&self.shared.buffers).pop().unwrap_or_default();
         buffer.clear();
         fill(&mut buffer);
-        let result = self.submit(id, &buffer);
-        lock(&self.shared.buffers).push(buffer);
-        result
+        if self.shared.spec.tile_size().1 <= COG_BLOCK {
+            self.submit_core(id, Cow::Owned(buffer))
+        } else {
+            let result = self.submit(id, &buffer);
+            lock(&self.shared.buffers).push(buffer);
+            result
+        }
     }
 
     /// Gives tile `id`'s core, row-major.
     pub fn submit(&self, id: TileId, core: &[f32]) -> Result<()> {
+        self.submit_core(id, Cow::Borrowed(core))
+    }
+
+    fn submit_core(&self, id: TileId, core: Cow<'_, [f32]>) -> Result<()> {
         let shared = &*self.shared;
         if shared.failed.load(Ordering::Acquire) {
             return Err(Error::Invalid("an earlier COG write failed".into()));
@@ -615,7 +632,15 @@ impl CogTiles {
                 rect.height
             )));
         }
-        shared.store.put(id, core)?;
+        // Store each slab separately so even tall processing tiles are
+        // decoded only once. Slabs are indexed within their processing row.
+        let slabs = shared.spec.tile_size().1.div_ceil(COG_BLOCK);
+        for (n, data) in core.chunks(rect.width * COG_BLOCK).enumerate() {
+            shared.store.put(
+                TileId::new(id.tx, (id.ty as usize * slabs + n) as u32),
+                data,
+            )?;
+        }
         let mut remaining = lock(&shared.remaining);
         let row = &mut remaining[id.ty as usize];
         *row = row
@@ -637,17 +662,9 @@ impl CogTiles {
                 .join()
                 .map_err(|_| Error::Invalid("the COG writer thread panicked".into()))??;
         }
+        let _slot = shared.acquire_slot();
         shared.drain()?;
-        let written = shared.next.load(Ordering::Acquire);
-        let file = lock(&shared.out).file.take().expect("open until finished");
-        if written != shared.spec.tiles_y() as usize {
-            return Err(Error::Invalid(format!(
-                "{}: {written} of {} rows of tiles given",
-                file.path.display(),
-                shared.spec.tiles_y()
-            )));
-        }
-        file.finish()
+        shared.finish_file()
     }
 }
 
@@ -657,6 +674,9 @@ impl Drop for CogTiles {
     fn drop(&mut self) {
         if let Some(writer) = self.writer.take() {
             self.shared.failed.store(true, Ordering::Release);
+            if let Some(slots) = &self.shared.slots {
+                slots.wake_cancelled();
+            }
             self.shared.close();
             let _ = writer.join();
         }
@@ -679,6 +699,10 @@ impl Shared {
     /// The writer thread: waits for complete rows of tiles and writes them,
     /// until the tiles are closed and none is left.
     fn write_in_background(&self) -> Result<()> {
+        // Keep one slot for the writer's entire active lifetime. While it
+        // waits for input, Terrio still owns its overview and codec buffers.
+        // Producers can continue staging into the spillable cache.
+        let mut slot = None;
         loop {
             {
                 let mut remaining = lock(&self.remaining);
@@ -692,25 +716,80 @@ impl Shared {
                     return Ok(());
                 }
             }
+            if slot.is_none() {
+                slot = self.acquire_slot();
+            }
             if self.failed.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let _slot = self.slots.as_deref().map(WriterSlots::acquire);
-            if let Err(error) = self.drain() {
+            let result = self.drain().and_then(|()| {
+                if self.next.load(Ordering::Acquire) == self.spec.tiles_y() as usize {
+                    // Release the buffers and lay out the file while the
+                    // remaining pipeline stages and products keep working.
+                    self.finish_file()
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = result {
                 self.failed.store(true, Ordering::Release);
                 return Err(error);
+            }
+            if self.next.load(Ordering::Acquire) == self.spec.tiles_y() as usize {
+                return Ok(());
             }
         }
     }
 
+    fn acquire_slot(&self) -> Option<SlotGuard<'_>> {
+        let start = std::time::Instant::now();
+        let slot = self
+            .slots
+            .as_deref()
+            .and_then(|slots| slots.acquire(&self.failed));
+        crate::profile::count_named(
+            &format!("cog.{}.slot_wait_us", self.name),
+            start.elapsed().as_micros() as u64,
+        );
+        slot
+    }
+
+    fn finish_file(&self) -> Result<()> {
+        let mut out = lock(&self.out);
+        let Some(file) = out.file.take() else {
+            return Ok(());
+        };
+        let written = self.next.load(Ordering::Acquire);
+        if written != self.spec.tiles_y() as usize {
+            return Err(Error::Invalid(format!(
+                "{}: {written} of {} rows of tiles given",
+                file.path.display(),
+                self.spec.tiles_y()
+            )));
+        }
+        out.slab = Vec::new();
+        drop(out);
+        let start = std::time::Instant::now();
+        let result = file.finish();
+        crate::profile::count_named(
+            &format!("cog.{}.finalize_us", self.name),
+            start.elapsed().as_micros() as u64,
+        );
+        result
+    }
+
     /// Writes every complete row of tiles in order.
     fn drain(&self) -> Result<()> {
-        let mut out = lock(&self.out);
-        while self.next_ready(&lock(&self.remaining)) {
-            let ty = self.next.load(Ordering::Acquire);
-            self.write_band(&mut out, ty)?;
-            self.next.store(ty + 1, Ordering::Release);
+        while !self.failed.load(Ordering::Acquire) && self.next_ready(&lock(&self.remaining)) {
+            self.write_next()?;
         }
+        Ok(())
+    }
+
+    fn write_next(&self) -> Result<()> {
+        let ty = self.next.load(Ordering::Acquire);
+        self.write_band(&mut lock(&self.out), ty)?;
+        self.next.store(ty + 1, Ordering::Release);
         Ok(())
     }
 
@@ -718,27 +797,45 @@ impl Shared {
         let spec = &self.spec;
         let width = spec.raster_width();
         let (_, th) = spec.tile_size();
-        let top = ty * th;
-        let height = th.min(spec.raster_height() - top);
-        let Out { file, slab, tile } = out;
+        let height = th.min(spec.raster_height() - ty * th);
+        let slabs = th.div_ceil(COG_BLOCK);
+        let Out { file, slab } = out;
         let file = file.as_mut().expect("open until finished");
-        for first in (0..height).step_by(COG_BLOCK) {
+        let mut assemble = std::time::Duration::ZERO;
+        let mut encode = std::time::Duration::ZERO;
+        for (n, first) in (0..height).step_by(COG_BLOCK).enumerate() {
+            let start = std::time::Instant::now();
             let rows = (height - first).min(COG_BLOCK);
             slab.resize(rows * width, 0.0);
             for tx in 0..spec.tiles_x() {
-                let id = TileId { tx, ty: ty as u32 };
-                let rect = spec.rect(id);
-                self.store.get_into(id, tile)?;
+                let rect = spec.rect(TileId::new(tx, ty as u32));
+                let id = TileId::new(tx, (ty * slabs + n) as u32);
+                let tile = self
+                    .store
+                    .take(id)?
+                    .ok_or_else(|| Error::Invalid(format!("missing COG slab {id:?}")))?;
                 for r in 0..rows {
-                    let from = (first + r) * rect.width;
+                    let from = r * rect.width;
                     let to = r * width + rect.x;
                     slab[to..to + rect.width].copy_from_slice(&tile[from..from + rect.width]);
                 }
+                if slabs == 1 {
+                    let mut buffers = lock(&self.buffers);
+                    if buffers.len() < 2 {
+                        buffers.push(tile);
+                    }
+                }
             }
+            assemble += start.elapsed();
+            let start = std::time::Instant::now();
             file.write_rows(slab)?;
+            encode += start.elapsed();
         }
-        for tx in 0..spec.tiles_x() {
-            self.store.remove(TileId { tx, ty: ty as u32 });
+        for (kind, elapsed) in [("assemble_us", assemble), ("encode_us", encode)] {
+            crate::profile::count_named(
+                &format!("cog.{}.{kind}", self.name),
+                elapsed.as_micros() as u64,
+            );
         }
         Ok(())
     }
