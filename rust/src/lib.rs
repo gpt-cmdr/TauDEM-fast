@@ -2,6 +2,7 @@
 //! In-memory PitRemove, D8FlowDir, and AreaD8 kernels for TauDEM, and the
 //! tiled, out-of-core AreaD8 ([`area_tiled`]).
 
+pub mod aoi;
 mod area;
 pub mod area_tiled;
 mod d8;
@@ -9,6 +10,7 @@ pub mod d8_tiled;
 mod flood;
 pub mod pipeline_tiled;
 pub mod pitremove_tiled;
+pub mod polygonize;
 pub mod profile;
 pub mod streamnet;
 pub mod threshold;
