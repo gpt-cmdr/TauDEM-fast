@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! `taudem-rs delineate`: its products are the same bytes in memory and
+//! tiled (several tile sizes, checked and `-nc`), equal the separate
+//! commands' native rasters, and D-infinity is refused until WP-D6.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use terrio::raster::CrsInfo;
+use terrio::{
+    DataType, GeoTiffWriter, Raster, RasterConfig, RasterDataset, RasterWriteOptions, TiffSample,
+    Window, open_raster_lazy,
+};
+
+const WIDTH: usize = 700;
+const HEIGHT: usize = 613;
+const DEM_NODATA: f32 = -9999.0;
+
+const PRODUCTS: [&str; 8] = [
+    "filled_dem.tif",
+    "flow_direction.tif",
+    "flow_accumulation_sqmi.tif",
+    "edge_contamination.tif",
+    "subcatchments.geoparquet",
+    "streams.geoparquet",
+    "outlets.geoparquet",
+    "qa.json",
+];
+
+fn directory(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A tilted surface with noise, pits, a plateau across tile seams,
+/// terraces, a nodata frame on two sides and a nodata hole.
+fn dem() -> Vec<f32> {
+    let mut z = vec![0.0f32; WIDTH * HEIGHT];
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let hash =
+                ((x as u64 * 0x9E37_79B9) ^ (y as u64 * 0x85EB_CA6B)).wrapping_mul(0xC2B2_AE35);
+            let noise = (hash >> 40) as f32 / (1u64 << 24) as f32;
+            let mut v = 0.02 * x as f32 + 0.015 * y as f32 + 0.6 * noise;
+            if (100..260).contains(&x) && (80..300).contains(&y) {
+                v = 9.0;
+            }
+            if (400..520).contains(&x) && (350..520).contains(&y) {
+                v = (v * 0.25).round();
+            }
+            if x < 3 || y + 4 >= HEIGHT || ((300..330).contains(&x) && (200..240).contains(&y)) {
+                v = DEM_NODATA;
+            }
+            z[y * WIDTH + x] = v;
+        }
+    }
+    z
+}
+
+fn write_dem(dir: &Path) -> PathBuf {
+    let raster = Raster::new(RasterConfig {
+        cols: WIDTH,
+        rows: HEIGHT,
+        bands: 1,
+        x_min: 500_000.0,
+        y_min: 4_000_000.0,
+        cell_size: 10.0,
+        nodata: f64::from(DEM_NODATA),
+        data_type: DataType::F32,
+        crs: CrsInfo::from_epsg(26915),
+        ..Default::default()
+    });
+    let path = dir.join("dem.tif");
+    let mut writer = GeoTiffWriter::create(
+        path.to_str().unwrap(),
+        &RasterDataset::new(raster, true),
+        &RasterWriteOptions::default(),
+    )
+    .unwrap();
+    writer.write_rows_slice(&dem(), HEIGHT, None).unwrap();
+    writer.finish().unwrap();
+    path
+}
+
+fn run(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_taudem-rs"))
+        .args(args)
+        .env("RAYON_NUM_THREADS", "3")
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn ok(dir: &Path, args: &[&str]) -> String {
+    let result = run(dir, args);
+    assert!(
+        result.status.success(),
+        "{args:?}: {}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8_lossy(&result.stdout).into_owned()
+}
+
+fn samples<T: TiffSample + Default>(path: &Path) -> Vec<T> {
+    let raster = open_raster_lazy(path.to_str().unwrap()).unwrap();
+    let mut data = vec![T::default(); WIDTH * HEIGHT];
+    raster
+        .read_geotiff_samples_into(Window::new(0, 0, WIDTH, HEIGHT), 1, None, &mut data)
+        .unwrap();
+    data
+}
+
+fn same_raster<T: TiffSample + Default + PartialEq + std::fmt::Debug>(a: &Path, b: &Path) {
+    let (ra, rb) = (
+        open_raster_lazy(a.to_str().unwrap()).unwrap(),
+        open_raster_lazy(b.to_str().unwrap()).unwrap(),
+    );
+    assert_eq!(ra.band_nodata(1), rb.band_nodata(1), "{}", b.display());
+    assert_eq!(
+        ra.band_data_type(1),
+        rb.band_data_type(1),
+        "{}",
+        b.display()
+    );
+    assert!(
+        samples::<T>(a) == samples::<T>(b),
+        "{} differs from {}",
+        b.display(),
+        a.display()
+    );
+}
+
+fn same_float_bits(a: &Path, b: &Path) {
+    let bits = |p: &Path| -> Vec<u32> { samples::<f32>(p).iter().map(|v| v.to_bits()).collect() };
+    assert!(
+        bits(a) == bits(b),
+        "{} differs from {}",
+        b.display(),
+        a.display()
+    );
+}
+
+#[test]
+fn tiled_products_equal_in_memory_and_separate_commands() {
+    let dir = directory("delineate_modes");
+    let dem = write_dem(&dir);
+    let dem = dem.to_str().unwrap();
+    for nc in [false, true] {
+        let tag = if nc { "nc" } else { "checked" };
+        let mut common = vec![
+            "delineate",
+            "-z",
+            dem,
+            "--thresh",
+            "300",
+            "--emulate-ranks",
+            "4",
+        ];
+        if nc {
+            common.push("--no-edge-check");
+        }
+        let memory = format!("{tag}_memory");
+        let natives = format!("{tag}_memory_native");
+        let mut args = common.clone();
+        args.extend(["--out", &memory, "--write-native-rasters", &natives]);
+        args.extend(["--mode", "in-memory", "--receipt-json", "receipt.json"]);
+        ok(&dir, &args);
+        let receipt: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("receipt.json")).unwrap())
+                .unwrap();
+        assert_eq!(receipt["mode"], "in-memory");
+        assert_eq!(receipt["parameters"]["emulate_ranks"], 4);
+        assert!(receipt["counts"]["links"].as_u64().unwrap() > 10);
+        assert_eq!(
+            receipt["inputs"]["dem"]["sha256"].as_str().unwrap().len(),
+            64
+        );
+        for name in PRODUCTS {
+            assert!(dir.join(&memory).join(name).exists(), "{name}");
+        }
+        for (tile, budget) in [("32", "64M"), ("100", "128M")] {
+            let tiled = format!("{tag}_tiled_{tile}");
+            let tiled_natives = format!("{tiled}_native");
+            let mut args = common.clone();
+            args.extend(["--out", &tiled, "--write-native-rasters", &tiled_natives]);
+            args.extend([
+                "--mode",
+                "tiled",
+                "--tile-size",
+                tile,
+                "--max-memory",
+                budget,
+            ]);
+            ok(&dir, &args);
+            for name in PRODUCTS {
+                assert!(
+                    std::fs::read(dir.join(&memory).join(name)).unwrap()
+                        == std::fs::read(dir.join(&tiled).join(name)).unwrap(),
+                    "{tiled}/{name} differs from in memory"
+                );
+            }
+            for name in ["stream_tree.dat", "stream_coordinates.dat", "streams.shp"] {
+                assert!(
+                    std::fs::read(dir.join(&natives).join(name)).unwrap()
+                        == std::fs::read(dir.join(&tiled_natives).join(name)).unwrap(),
+                    "{tiled_natives}/{name}"
+                );
+            }
+            for name in [
+                "filled_dem.tif",
+                "d8_slope.tif",
+                "d8_area_cells.tif",
+                "d8_area_checked.tif",
+            ] {
+                same_float_bits(
+                    &dir.join(&natives).join(name),
+                    &dir.join(&tiled_natives).join(name),
+                );
+            }
+            for name in ["d8.tif", "stream_mask.tif", "original_strahler_order.tif"] {
+                same_raster::<i16>(
+                    &dir.join(&natives).join(name),
+                    &dir.join(&tiled_natives).join(name),
+                );
+            }
+            same_raster::<i32>(
+                &dir.join(&natives).join("catchment_labels.tif"),
+                &dir.join(&tiled_natives).join("catchment_labels.tif"),
+            );
+        }
+
+        // The separate commands give the same native rasters.
+        let separate = dir.join(format!("{tag}_separate"));
+        std::fs::create_dir_all(&separate).unwrap();
+        let s = |name: &str| separate.join(name).to_string_lossy().into_owned();
+        let mut pipeline = vec![
+            "pipeline".to_string(),
+            "-z".into(),
+            dem.into(),
+            "-fel".into(),
+            s("fel.tif"),
+            "-p".into(),
+            s("p.tif"),
+            "-sd8".into(),
+            s("sd8.tif"),
+            "-ad8".into(),
+            s("ad8.tif"),
+            "-src".into(),
+            s("src.tif"),
+            "-thresh".into(),
+            "300".into(),
+            "--mode".into(),
+            "in-memory".into(),
+        ];
+        if nc {
+            pipeline.push("-nc".into());
+        }
+        ok(
+            &dir,
+            &pipeline.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        ok(
+            &dir,
+            &[
+                "streamnet",
+                "-fel",
+                &s("fel.tif"),
+                "-p",
+                &s("p.tif"),
+                "-ad8",
+                &s("ad8.tif"),
+                "-src",
+                &s("src.tif"),
+                "-ord",
+                &s("ord.tif"),
+                "-tree",
+                &s("tree.dat"),
+                "-coord",
+                &s("coord.dat"),
+                "-net",
+                &s("net.shp"),
+                "-w",
+                &s("w.tif"),
+                "--emulate-ranks",
+                "4",
+            ],
+        );
+        let n = |name: &str| dir.join(&natives).join(name);
+        same_float_bits(&separate.join("fel.tif"), &n("filled_dem.tif"));
+        same_float_bits(&separate.join("sd8.tif"), &n("d8_slope.tif"));
+        same_float_bits(&separate.join("ad8.tif"), &n("d8_area_cells.tif"));
+        same_raster::<i16>(&separate.join("p.tif"), &n("d8.tif"));
+        same_raster::<i16>(&separate.join("src.tif"), &n("stream_mask.tif"));
+        same_raster::<i16>(&separate.join("ord.tif"), &n("original_strahler_order.tif"));
+        same_raster::<i32>(&separate.join("w.tif"), &n("catchment_labels.tif"));
+        for (a, b) in [
+            ("tree.dat", "stream_tree.dat"),
+            ("coord.dat", "stream_coordinates.dat"),
+            ("net.shp", "streams.shp"),
+            ("net.dbf", "streams.dbf"),
+        ] {
+            assert!(
+                std::fs::read(separate.join(a)).unwrap() == std::fs::read(n(b)).unwrap(),
+                "{b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stream_area_converts_like_fim_commander_and_dinfinity_is_refused() {
+    let dir = directory("delineate_threshold");
+    let dem = write_dem(&dir);
+    let dem = dem.to_str().unwrap();
+    // execute_taudem: spacing = abs(a) * (metres_per_unit / 0.3048), and
+    // 0.03 sq mi of 10 m cells is about 777 cells.
+    let stdout = ok(
+        &dir,
+        &[
+            "delineate",
+            "-z",
+            dem,
+            "--out",
+            "sqmi",
+            "--stream-area-sqmi",
+            "0.03",
+            "--receipt-json",
+            "receipt.json",
+        ],
+    );
+    let spacing = 10.0 * (1.0 / 0.3048);
+    let expected = 0.03 * 5280.0f64 * 5280.0 / (spacing * spacing);
+    let receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("receipt.json")).unwrap()).unwrap();
+    let text = receipt["parameters"]["threshold_cells_text"]
+        .as_str()
+        .unwrap();
+    assert_eq!(text.parse::<f64>().unwrap(), expected, "{stdout}");
+    assert_eq!(
+        receipt["parameters"]["threshold_cells_f32"]
+            .as_f64()
+            .unwrap(),
+        f64::from(text.parse::<f32>().unwrap())
+    );
+    assert_eq!(receipt["parameters"]["emulate_ranks"], 8);
+
+    let refused = run(
+        &dir,
+        &[
+            "delineate",
+            "-z",
+            dem,
+            "--out",
+            "dinf",
+            "--thresh",
+            "100",
+            "--flow-direction-method",
+            "dinfinity",
+        ],
+    );
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("UPSTREAM_CAPABILITY_MISSING"));
+    let both = run(
+        &dir,
+        &[
+            "delineate",
+            "-z",
+            dem,
+            "--out",
+            "x",
+            "--thresh",
+            "100",
+            "--stream-area-sqmi",
+            "1",
+        ],
+    );
+    assert!(!both.status.success());
+}

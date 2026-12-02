@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod d8flowdir_tiled;
+mod delineate;
+mod delineate_tiled;
 mod io;
 mod polygonize_cmd;
+mod sha256;
 mod streamnet_cli;
 mod threshold_tiled;
 mod tiled_aread8;
@@ -89,7 +92,13 @@ fn run(args: Vec<String>) -> Result<()> {
             .get(1)
             .is_some_and(|s| matches!(s.as_str(), "-h" | "--help"))
     {
-        println!("{HELP}{}", polygonize_cmd::HELP);
+        println!(
+            "{HELP}{}
+
+{}",
+            polygonize_cmd::HELP,
+            delineate::HELP
+        );
         return Ok(());
     }
     if matches!(command, "--version" | "-V") {
@@ -99,6 +108,7 @@ fn run(args: Vec<String>) -> Result<()> {
     match command {
         "polygonize" => return polygonize_cmd::run_polygonize(&args[1..]),
         "edge-qa" => return polygonize_cmd::run_edge_qa(&args[1..]),
+        "delineate" => return delineate::run(&args[1..]),
         _ => {}
     }
     let (required, optional): (&[&str], &[&str]) = match command {
