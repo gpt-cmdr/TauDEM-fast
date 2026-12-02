@@ -193,3 +193,5 @@ conda-bundle-output/
 .codacy/
 .github/instructions/
 .github/copilot-*.md
+# Release build scripts
+!/scripts/release/
