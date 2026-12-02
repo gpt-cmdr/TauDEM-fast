@@ -43,6 +43,9 @@ use crate::tiled_pipeline::{Cogs, report, report_plan};
 /// pipeline: codes, stream mask, valid and edge bits.
 const RESIDENT_BYTES_PER_CELL: f64 = 2.25;
 
+/// The RAM the compressed filled tiles may hold before they spill.
+const FILLED_CACHE_BYTES: u64 = 64 << 20;
+
 /// A whole grid written tile by tile: every tile's core is disjoint, and
 /// each is written by one worker at a time.
 struct TileGrid<T> {
@@ -172,7 +175,7 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
     } else {
         1
     };
-    let resident = (cells as f64 * RESIDENT_BYTES_PER_CELL) as u64;
+    let resident = (cells as f64 * RESIDENT_BYTES_PER_CELL) as u64 + FILLED_CACHE_BYTES;
     let budget = execution.memory_budget();
     if resident + bands + cog_slots * writer_bytes >= budget {
         println!(
@@ -266,8 +269,12 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
         )?;
         let cache = TileCache::new(execution.cache_config(plan.cache_bytes));
         let cogs = Cogs::create(&cog_request, &header, spec, &cache, cog_slots as usize)?;
-        // Filled tiles wait for Pass E's stream cells, compressed.
-        let filled = cache.store::<f32>(
+        // Filled tiles wait for Pass E's stream cells, compressed, in a
+        // store of their own that spills to the scratch directory: in the
+        // pipeline's cache they would crowd out the layers its passes
+        // reuse (ELC at 8G: 427 s instead of 147 s).
+        let filled_cache = TileCache::new(execution.cache_config(FILLED_CACHE_BYTES));
+        let filled = filled_cache.store::<f32>(
             "delineate.filled",
             StoreOptions {
                 initial: Tier::Compressed,

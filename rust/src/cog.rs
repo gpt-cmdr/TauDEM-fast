@@ -154,6 +154,25 @@ pub fn cell_area_sqft(geo_transform: [f64; 6], crs: &SpatialRef) -> Result<f64> 
 /// `UNIT`) or WKT 2 (`PROJCRS`'s `LENGTHUNIT`, directly or on its axes),
 /// inside a compound CRS too; `None` for other CRSs.
 pub fn linear_unit_metres(wkt: &str) -> Option<f64> {
+    linear_unit_metres_as_written(wkt).map(exact_unit)
+}
+
+/// The US survey foot (1200/3937 m). WKT from GDAL writes it rounded to 15
+/// digits (0.304800609601219), while rasterio's `linear_units_factor` gives
+/// PROJ's constant, 0.30480060960121924 (one ulp above the double nearest
+/// 1200/3937); fim-commander's cell areas and thresholds use the latter.
+pub const US_SURVEY_FOOT_METRES: f64 = 0.304_800_609_601_219_24;
+
+fn exact_unit(metres: f64) -> f64 {
+    const US_SURVEY_FOOT: f64 = US_SURVEY_FOOT_METRES;
+    if (metres - US_SURVEY_FOOT).abs() < 1e-14 {
+        US_SURVEY_FOOT
+    } else {
+        metres
+    }
+}
+
+fn linear_unit_metres_as_written(wkt: &str) -> Option<f64> {
     let root = wkt::parse(wkt)?;
     let projected = find_projected(&root)?;
     let unit_of = |node: &wkt::Node| {
@@ -755,13 +774,13 @@ mod tests {
     #[test]
     fn linear_units_from_wkt1_and_wkt2() {
         let wkt1 = r#"PROJCS["NAD83 / Texas Central (ftUS)",GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],UNIT["US survey foot",0.304800609601219],AXIS["Easting",EAST]]"#;
-        assert_eq!(linear_unit_metres(wkt1), Some(0.304800609601219));
+        assert_eq!(linear_unit_metres(wkt1), Some(US_SURVEY_FOOT_METRES));
         let wkt2 = r#"PROJCRS["NAD83(2011) / Louisiana South (ftUS)",BASEGEOGCRS["NAD83(2011)",DATUM["x",ELLIPSOID["GRS 1980",6378137,298.257222101,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]]],CONVERSION["x",METHOD["Lambert Conic Conformal (2SP)"]],CS[Cartesian,2],AXIS["easting (X)",east,ORDER[1],LENGTHUNIT["US survey foot",0.304800609601219]],AXIS["northing (Y)",north,ORDER[2],LENGTHUNIT["US survey foot",0.304800609601219]]]"#;
-        assert_eq!(linear_unit_metres(wkt2), Some(0.304800609601219));
+        assert_eq!(linear_unit_metres(wkt2), Some(US_SURVEY_FOOT_METRES));
         let metres = r#"PROJCRS["WGS 84 / UTM zone 15N",BASEGEOGCRS["WGS 84",DATUM["x",ELLIPSOID["WGS 84",6378137,298.257223563]]],CONVERSION["x",METHOD["Transverse Mercator"]],CS[Cartesian,2],AXIS["(E)",east],AXIS["(N)",north],LENGTHUNIT["metre",1]]"#;
         assert_eq!(linear_unit_metres(metres), Some(1.0));
         let compound = format!(r#"COMPD_CS["x",{wkt1},VERT_CS["NAVD88",UNIT["metre",1]]]"#);
-        assert_eq!(linear_unit_metres(&compound), Some(0.304800609601219));
+        assert_eq!(linear_unit_metres(&compound), Some(US_SURVEY_FOOT_METRES));
         assert_eq!(
             linear_unit_metres(r#"GEOGCS["WGS 84",UNIT["degree",0.0174532925199433]]"#),
             None

@@ -513,7 +513,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let (width, height) = dem.dimensions();
     let cells = width as u64 * height as u64;
-    let tiled = wants_tiled(&request.execution, cells)?;
+    let tiled = wants_tiled(&request.execution, width, cells)?;
     println!(
         "Threshold: {} cells ({}), {} emulated ranks, edge check {}",
         cutoff.value,
@@ -570,13 +570,17 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The in-memory estimate's bytes per cell above the process baseline,
-/// measured with `--profile-json` (see `bench/results`).
+/// The in-memory estimate's bytes per cell above the process baseline and
+/// the COG writers' rows: ELC (1.14e9 cells) peaked at 11.8 bytes per cell
+/// in all (`bench/results/wp-d5-delineate-2026-12.md`).
 pub const IN_MEMORY_BYTES_PER_CELL: f64 = 12.0;
 const IN_MEMORY_BASELINE: u64 = 64 << 20;
 
-fn wants_tiled(execution: &ExecutionOptions, cells: u64) -> Result<bool> {
-    let estimate = IN_MEMORY_BASELINE + (cells as f64 * IN_MEMORY_BYTES_PER_CELL) as u64;
+fn wants_tiled(execution: &ExecutionOptions, width: usize, cells: u64) -> Result<bool> {
+    // Two COG writers' row buffers overlap the grids at the peak.
+    let estimate = IN_MEMORY_BASELINE
+        + (cells as f64 * IN_MEMORY_BYTES_PER_CELL) as u64
+        + 2 * cog::streaming_bytes(width);
     let tiled = match execution.mode {
         ExecutionMode::Tiled => true,
         ExecutionMode::InMemory => {
@@ -607,7 +611,7 @@ fn wants_tiled(execution: &ExecutionOptions, cells: u64) -> Result<bool> {
     Ok(tiled)
 }
 
-/// An output write run on its own thread while later stages compute.
+/// An output write run in the background while later stages compute.
 pub type Job<'a> = (
     String,
     Box<dyn FnOnce() -> std::result::Result<(), String> + Send + 'a>,
@@ -650,49 +654,45 @@ fn cog_job<'a>(
     )
 }
 
-type Running<'scope> = Vec<(
-    String,
-    std::thread::ScopedJoinHandle<'scope, (std::result::Result<(), String>, f64)>,
-)>;
+/// Writes in progress on one background thread.
+type Running<'scope> =
+    std::thread::ScopedJoinHandle<'scope, Vec<(String, std::result::Result<(), String>, f64)>>;
 
-/// Starts each job on its own thread.
+/// Starts the jobs on one background thread, which runs them in order: on
+/// ELC (1.14e9 cells) concurrent COG writers contended for the thread pool
+/// and memory bandwidth and doubled the run time.
 fn spawn<'scope, 'env>(
     scope: &'scope std::thread::Scope<'scope, 'env>,
     jobs: impl IntoIterator<Item = Option<Job<'env>>>,
 ) -> Running<'scope> {
-    jobs.into_iter()
-        .flatten()
-        .map(|(name, job)| {
-            let handle = scope.spawn(move || {
+    let jobs: Vec<Job<'env>> = jobs.into_iter().flatten().collect();
+    scope.spawn(move || {
+        jobs.into_iter()
+            .map(|(name, job)| {
                 let start = Instant::now();
                 let result = job();
-                (result, start.elapsed().as_secs_f64())
-            });
-            (name, handle)
-        })
-        .collect()
+                (name, result, start.elapsed().as_secs_f64())
+            })
+            .collect()
+    })
 }
 
 impl Context<'_> {
     /// Waits for the jobs and records their times as background stages.
     fn join(&mut self, running: Running<'_>) -> Result<()> {
+        let done = running
+            .join()
+            .map_err(|_| "a background write panicked".to_string())?;
         let mut failure = None;
-        for (name, handle) in running {
-            match handle.join() {
-                Ok((result, seconds)) => {
-                    println!("delineate {name}: {seconds:.3} s (background)");
-                    self.stages.records.push(json!({
-                        "stage": name,
-                        "seconds": seconds,
-                        "background": true,
-                    }));
-                    if let Err(e) = result {
-                        failure.get_or_insert(e);
-                    }
-                }
-                Err(_) => {
-                    failure.get_or_insert(format!("{name} panicked"));
-                }
+        for (name, result, seconds) in done {
+            println!("delineate {name}: {seconds:.3} s (background)");
+            self.stages.records.push(json!({
+                "stage": name,
+                "seconds": seconds,
+                "background": true,
+            }));
+            if let Err(e) = result {
+                failure.get_or_insert(e);
             }
         }
         match failure {
@@ -702,7 +702,7 @@ impl Context<'_> {
     }
 }
 
-/// The in-memory stages. Each product is written on its own thread while
+/// The in-memory stages. Products are written on a background thread while
 /// the next stage computes; `then` (StreamNet and the vectors) runs while
 /// the area products are written.
 fn in_memory(
@@ -1292,5 +1292,16 @@ mod tests {
         assert_eq!(python_g17(1.5e-5), "1.5e-05");
         assert_eq!(python_g17(123456.789), "123456.789");
         assert_eq!(python_g17(0.0001), "0.0001");
+    }
+
+    #[test]
+    fn us_survey_foot_threshold_matches_fim_commander() {
+        // Python on ELC (3 ftUS cells), with rasterio's linear_units_factor:
+        // format(1.0 * 5280.0**2 / (3.0 * (0.30480060960121924 / 0.3048))**2, ".17g")
+        let wkt = r#"PROJCS["x",GEOGCS["NAD83",DATUM["d",SPHEROID["GRS 1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],UNIT["US survey foot",0.304800609601219]]"#;
+        let metres = taudem_rs::cog::linear_unit_metres(wkt).unwrap();
+        let spacing = 3.0f64.abs() * (metres / 0.3048);
+        let cells = 1.0 * taudem_rs::cog::SQFT_PER_SQMI / (spacing * spacing);
+        assert_eq!(python_g17(cells), "3097587.609612389");
     }
 }
