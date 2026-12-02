@@ -14,6 +14,7 @@ taudem-rs pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8
                    [-src src.tif [-thresh 100]]
 taudem-rs polygonize -w w.tif -fel fel.tif -checked ad8.tif -net net.shp -o DIR [...]
 taudem-rs edge-qa -fel fel.tif -checked ad8.tif -qa qa.json [...]
+taudem-rs delineate -z dem.tif --out DIR (--stream-area-sqmi SQMI | --thresh CELLS) [...]
 ```
 
 Every subcommand also accepts `--profile-json PATH`. The JSON file has the
@@ -201,6 +202,89 @@ in the tile cache and is written last. A writer holds about eight 512-row
 slabs of the raster (0.5 GiB at 36,000 columns), charged to
 `--max-memory`; two write at once when that fits in a quarter of the
 budget. Tiled and in-memory COGs are byte for byte identical.
+
+## Fused delineation for fim-commander
+
+```text
+taudem-rs delineate -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
+                    [--emulate-ranks N] [--no-edge-check]
+                    [--flow-direction-method d8|dinfinity]
+                    [--parent-domain POLYGONS [--subject-area POLYGONS]]
+                    [--write-native-rasters DIR] [--receipt-json PATH] [--profile-json PATH]
+                    [--mode auto|in-memory|tiled] [--max-memory BYTES] [--tile-size CELLS]
+                    [--scratch-dir DIR]
+```
+
+`delineate` replaces fim-commander's whole `taudem-delineate` stage: the MPI
+chain `build_taudem_commands` plans (PitRemove, D8FlowDir, AreaD8 checked and
+`-nc`, Threshold, StreamNet) and the Python normalization of
+`read_taudem_outputs` and `write_delineation_artifacts`. It reads the DEM once
+and passes arrays between the stages, and writes into `--out` what
+`write_delineation_artifacts` writes there: `filled_dem.tif`,
+`flow_direction.tif`, `flow_accumulation_sqmi.tif` and
+`edge_contamination.tif` (the COGs of `pipeline --cog-dir`),
+`subcatchments.geoparquet`, `streams.geoparquet`, `outlets.geoparquet` and
+`qa.json` (those of `polygonize`).
+
+* `--stream-area-sqmi` converts the area to cells as `execute_taudem` and
+  `build_taudem_commands` do: `spacing = |a| * (metres_per_unit / 0.3048)`,
+  `threshold = sqmi * 5280^2 / spacing^2` in double precision, formatted with
+  `format(threshold, ".17g")` and read as Float32 like TauDEM's Threshold.
+  `--thresh` gives the cell count directly.
+* `--emulate-ranks` (default 8, fim-commander's `mpi_ranks`) numbers the
+  links, and orders the stream records, as `mpiexec -n N streamnet` does.
+* `--no-edge-check` accumulates, thresholds and maps the unchecked area
+  (AreaD8 `-nc`); edge flags and QA still use the checked area. One dual
+  AreaD8 accumulation gives both areas.
+* `--parent-domain` and `--subject-area` are the polygons of
+  `delineation_edge_qa`, already in the DEM's CRS (as for `polygonize`).
+* `--write-native-rasters DIR` also writes the files the C++ chain leaves in
+  its output folder, with the same values: `filled_dem.tif`, `d8.tif`,
+  `d8_slope.tif`, `d8_area_cells.tif`, `d8_area_checked.tif`,
+  `stream_mask.tif`, `original_strahler_order.tif`, `catchment_labels.tif`,
+  `streams.shp` (with `.shx`, `.dbf`, `.prj`), `stream_tree.dat` and
+  `stream_coordinates.dat` (fim-commander's HUC8 clip reads them). When `DIR`
+  is `--out`, the filled DEM's COG keeps the name `filled_dem.tif`, as in
+  fim-commander's folder, and the native filled DEM is not written.
+* `--receipt-json` records the version, the source revision and the locked
+  terrio revision, the inputs' sizes and SHA-256 (hashed on a background
+  thread), the parameters (including the threshold's text and Float32
+  value), counts (stream cells, links, catchments), the outputs' sizes, each
+  stage's seconds and heap high-water mark (writes that overlap later
+  stages are marked `background`) and the process's peak working set.
+* `--flow-direction-method dinfinity` fails with
+  `UPSTREAM_CAPABILITY_MISSING` until the D-infinity port (WP-D6) lands; it
+  will replace only the `flow_direction` and `flow_accumulation_sqmi` COGs,
+  since D8 still defines the streams and catchments.
+
+In memory, the stages run in order and each whole grid is dropped after its
+last consumer. Each product is written on its own thread while the next
+stage computes (terrio's COG writer builds overviews on its calling
+thread), and StreamNet and the polygonizer run while the area products are
+written. StreamNet needs the filled elevations only at stream cells, which
+are known after AreaD8, so the filled grid is kept LZ4-compressed in 64-row
+bands (about 1.2 bytes per cell on Spring Creek) while flat routing reuses
+it as scratch. The run peaks at about 11 bytes per cell plus the COG writers'
+row buffers: Spring Creek (55.5 million cells) at 0.6 GiB.
+
+`--mode tiled` runs PitRemove, D8FlowDir, the dual AreaD8 and Threshold in
+the fused tiled pipeline within `--max-memory`, and writes the COGs and
+native rasters from its tiles; filled tiles wait compressed in the tile
+cache until Pass E has found the tile's stream cells. StreamNet and the
+polygonizer are not tiled yet (WP-D7B), so this mode keeps, as whole grids,
+what they read: the D8 codes and the stream mask (a byte per cell each) and
+the valid and edge bits, 2.25 bytes per cell charged to `--max-memory`. After
+the pipeline, StreamNet adds its label and order grids (6 bytes per cell)
+and its sparse graph (about 60 bytes per stream cell), outside the budget,
+and the tiled mode is limited to 4,294,967,295 cells. Its products are the
+same bytes as in memory. `--mode auto` runs tiled when 64 MiB plus 12 bytes
+per cell exceeds the budget.
+
+`bench/delineate_e2e.py` runs the legacy stage (C++ TauDEM under MPI, or the
+separate taudem-rs commands, then fim-commander's Python) and `delineate` on
+one DEM and compares every output with the gates of `cog_compare.py` and
+`polygonize_parity.py`, native rasters bit for bit
+(`bench/results/wp-d5-delineate-2026-12.md`).
 
 ## Memory and threads
 
