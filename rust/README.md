@@ -211,6 +211,7 @@ taudem-rs delineate -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
                     [--flow-direction-method d8|dinfinity]
                     [--parent-domain POLYGONS [--subject-area POLYGONS]]
                     [--write-native-rasters DIR] [--receipt-json PATH] [--profile-json PATH]
+                    [--input-digest PATH=SHA256HEX]...
                     [--mode auto|in-memory|tiled] [--max-memory BYTES] [--tile-size CELLS]
                     [--scratch-dir DIR]
 ```
@@ -253,6 +254,11 @@ and passes arrays between the stages, and writes into `--out` what
   value), counts (stream cells, links, catchments), the outputs' sizes, each
   stage's seconds and heap high-water mark (writes that overlap later
   stages are marked `background`) and the process's peak working set.
+* `--input-digest PATH=SHA256HEX` supplies the receipt with a SHA-256 already
+  computed by the caller. Repeat it for the DEM, parent domain or subject
+  area as needed. Each path must match an input file, and each digest must
+  have 64 hexadecimal digits. The receipt records `digest_source` as
+  `caller` for supplied digests and `computed` for files it hashes itself.
 * `--flow-direction-method dinfinity` uses TauDEM 5.5.0's double-precision
   facets to map the flow angle in radians and the specific catchment area
   in square miles. Edge contamination, catchment edge flags, and QA use the

@@ -57,6 +57,7 @@ taudem-rs delineate  -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
                          [--flow-direction-method d8|dinfinity]
                          [--parent-domain POLYGONS [--subject-area POLYGONS]]
                          [--write-native-rasters DIR] [--receipt-json PATH]
+                         [--input-digest PATH=SHA256HEX]...
                          [--profile-json PATH] [--mode auto|in-memory|tiled]
                          [--max-memory BYTES] [--tile-size CELLS] [--scratch-dir DIR]
 
@@ -81,7 +82,8 @@ stream_coordinates.dat, plus dinf.tif, dinf_slope.tif, dinf_area.tif and
 dinf_area_checked.tif in D-infinity mode. When it is DIR itself, the filled_dem COG keeps the
 name, as in fim-commander's output folder. --receipt-json records versions,
 the source revision, input SHA-256 hashes, parameters, per-stage timings and
-peak memory.";
+peak memory. Repeat --input-digest for inputs whose SHA-256 is already known.
+The receipt marks supplied hashes as caller and hashes other inputs itself.";
 
 /// fim-commander's default `mpi_ranks`.
 const DEFAULT_RANKS: u32 = 8;
@@ -168,12 +170,13 @@ pub struct Request {
     pub method: FlowMethod,
     pub natives: Option<PathBuf>,
     pub receipt: Option<String>,
+    input_digests: HashMap<PathBuf, String>,
     pub profile: Option<String>,
     pub execution: ExecutionOptions,
     pub argv: Vec<String>,
 }
 
-const VALUED: [&str; 15] = [
+const VALUED: [&str; 16] = [
     "-z",
     "--out",
     "--stream-area-sqmi",
@@ -184,6 +187,7 @@ const VALUED: [&str; 15] = [
     "--flow-direction-method",
     "--write-native-rasters",
     "--receipt-json",
+    "--input-digest",
     "--profile-json",
     "--mode",
     "--max-memory",
@@ -194,6 +198,7 @@ const VALUED: [&str; 15] = [
 impl Request {
     pub fn parse(args: &[String]) -> Result<Self> {
         let mut values: HashMap<&str, &str> = HashMap::new();
+        let mut digests = Vec::new();
         let mut it = args.iter();
         while let Some(flag) = it.next() {
             let flag = flag.as_str();
@@ -206,7 +211,9 @@ impl Request {
             } else {
                 return Err(format!("unknown option {flag} for delineate\n{HELP}").into());
             };
-            if values.insert(flag, value).is_some() {
+            if flag == "--input-digest" {
+                digests.push(value);
+            } else if values.insert(flag, value).is_some() {
                 return Err(format!("duplicate option {flag}").into());
             }
         }
@@ -260,17 +267,28 @@ impl Request {
             return Err("INPUT_ARTIFACT_INVALID: subject_area requires parent_domain".into());
         }
         let execution = ExecutionOptions::from_flags(|flag| values.get(flag).copied())?;
+        let dem = required("-z")?;
+        let parent = values.get("--parent-domain").map(|v| v.to_string());
+        let subject = values.get("--subject-area").map(|v| v.to_string());
+        if !digests.is_empty() && !values.contains_key("--receipt-json") {
+            return Err("--input-digest requires --receipt-json".into());
+        }
+        let input_digests = parse_input_digests(
+            &digests,
+            [Some(dem.as_str()), parent.as_deref(), subject.as_deref()],
+        )?;
         Ok(Self {
-            dem: required("-z")?,
+            dem,
             out: PathBuf::from(required("--out")?),
             threshold,
             ranks,
             edge_check: !values.contains_key("--no-edge-check"),
-            parent: values.get("--parent-domain").map(|v| v.to_string()),
-            subject: values.get("--subject-area").map(|v| v.to_string()),
+            parent,
+            subject,
             method,
             natives: values.get("--write-native-rasters").map(PathBuf::from),
             receipt: values.get("--receipt-json").map(|v| v.to_string()),
+            input_digests,
             profile: values.get("--profile-json").map(|v| v.to_string()),
             execution,
             argv: std::iter::once("delineate".to_string())
@@ -522,7 +540,8 @@ pub fn run(args: &[String]) -> Result<()> {
         .into_iter()
         .filter_map(|(name, path)| path.map(|p| (name, p)))
         .collect();
-        std::thread::spawn(move || hash_inputs(&inputs))
+        let digests = request.input_digests.clone();
+        std::thread::spawn(move || hash_inputs(&inputs, &digests))
     });
 
     let stages = Stages::default();
@@ -1361,11 +1380,62 @@ pub(crate) fn write_streams(
 // The receipt
 // --------------------------------------------------------------------------
 
-fn hash_inputs(inputs: &[(&'static str, String)]) -> Value {
+fn parse_input_digests(
+    digests: &[&str],
+    inputs: [Option<&str>; 3],
+) -> Result<HashMap<PathBuf, String>> {
+    let mut supplied = HashMap::new();
+    if digests.is_empty() {
+        return Ok(supplied);
+    }
+    let inputs: Vec<_> = inputs
+        .into_iter()
+        .flatten()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect();
+    for entry in digests {
+        let (path, digest) = entry
+            .rsplit_once('=')
+            .filter(|(path, _)| !path.is_empty())
+            .ok_or("--input-digest expects PATH=SHA256HEX")?;
+        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(
+                format!("--input-digest for {path:?} requires 64 hexadecimal digits").into(),
+            );
+        }
+        let resolved = std::fs::canonicalize(path)
+            .map_err(|e| format!("--input-digest path {path:?} does not match an input: {e}"))?;
+        if !inputs.contains(&resolved) || !resolved.is_file() {
+            return Err(
+                format!("--input-digest path {path:?} does not match an input file").into(),
+            );
+        }
+        if supplied
+            .insert(resolved, digest.to_ascii_lowercase())
+            .is_some()
+        {
+            return Err(format!("duplicate --input-digest for input {path:?}").into());
+        }
+    }
+    Ok(supplied)
+}
+
+fn hash_inputs(inputs: &[(&'static str, String)], digests: &HashMap<PathBuf, String>) -> Value {
     let mut out = serde_json::Map::new();
     for (name, path) in inputs {
-        let value = match crate::sha256::file(Path::new(path)) {
-            Ok((bytes, sha256)) => json!({"path": path, "bytes": bytes, "sha256": sha256}),
+        let supplied = (!digests.is_empty())
+            .then(|| std::fs::canonicalize(path).ok())
+            .flatten()
+            .and_then(|p| digests.get(&p));
+        let entry = if let Some(digest) = supplied {
+            std::fs::metadata(path).map(|meta| (meta.len(), digest.clone(), "caller"))
+        } else {
+            crate::sha256::file(Path::new(path)).map(|(bytes, digest)| (bytes, digest, "computed"))
+        };
+        let value = match entry {
+            Ok((bytes, sha256, source)) => {
+                json!({"path": path, "bytes": bytes, "sha256": sha256, "digest_source": source})
+            }
             Err(e) => json!({"path": path, "error": e.to_string()}),
         };
         out.insert((*name).to_string(), value);
@@ -1475,7 +1545,75 @@ fn receipt(
 
 #[cfg(test)]
 mod tests {
-    use super::python_g17;
+    use super::{Request, hash_inputs, parse_input_digests, python_g17};
+    use std::path::Path;
+
+    #[test]
+    fn input_receipt_uses_caller_digest_and_hashes_unsupplied_files() {
+        let supplied = "AB".repeat(32);
+        let entry = format!("./Cargo.toml={supplied}");
+        let inputs = [Some("Cargo.toml"), Some("Cargo.lock"), None];
+        let parsed = parse_input_digests(&[&entry], inputs).unwrap();
+        let receipt = hash_inputs(
+            &[
+                ("dem", "Cargo.toml".into()),
+                ("parent_domain", "Cargo.lock".into()),
+            ],
+            &parsed,
+        );
+        let (size, digest) = crate::sha256::file(Path::new("Cargo.lock")).unwrap();
+        assert_eq!(receipt["dem"]["sha256"], supplied.to_ascii_lowercase());
+        assert_eq!(receipt["dem"]["digest_source"], "caller");
+        assert_eq!(receipt["parent_domain"]["sha256"], digest);
+        assert_eq!(receipt["parent_domain"]["bytes"], size);
+        assert_eq!(receipt["parent_domain"]["digest_source"], "computed");
+    }
+
+    #[test]
+    fn input_digest_cli_matches_inputs_and_rejects_invalid_digests() {
+        let digest = "0".repeat(64);
+        let dem = format!("Cargo.toml={digest}");
+        let parent = format!("Cargo.lock={digest}");
+        let parse = |options: &[&str]| {
+            Request::parse(
+                &[
+                    "-z",
+                    "Cargo.toml",
+                    "--parent-domain",
+                    "Cargo.lock",
+                    "--out",
+                    "out",
+                    "--thresh",
+                    "1",
+                    "--receipt-json",
+                    "receipt.json",
+                ]
+                .into_iter()
+                .chain(options.iter().copied())
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+            )
+        };
+        let request = parse(&["--input-digest", &dem, "--input-digest", &parent]).unwrap();
+        assert_eq!(request.input_digests.len(), 2);
+        for (entry, expected) in [
+            ("Cargo.toml=xyz".to_string(), "64 hexadecimal digits"),
+            (
+                format!("Cargo.toml={}", "g".repeat(64)),
+                "64 hexadecimal digits",
+            ),
+            (format!("src/main.rs={digest}"), "does not match an input"),
+            (format!("missing-file={digest}"), "does not match an input"),
+            ("Cargo.toml".to_string(), "PATH=SHA256HEX"),
+        ] {
+            let err = parse(&["--input-digest", &entry]).err().unwrap();
+            assert!(err.to_string().contains(expected), "{err}");
+        }
+        let err = parse(&["--input-digest", &dem, "--input-digest", &dem])
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("duplicate --input-digest"));
+    }
 
     #[test]
     fn g17_matches_python() {
