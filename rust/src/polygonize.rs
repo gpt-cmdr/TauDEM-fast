@@ -22,6 +22,7 @@
 //! them: one `Polygon` per label with one shell, a `MultiPolygon` otherwise.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use rayon::prelude::*;
 
@@ -177,18 +178,40 @@ pub fn polygonize(
     source: &dyn LabelRows,
     band_rows: usize,
 ) -> Result<Vec<Catchment>, String> {
+    let vertex_rows = height + 1;
+    let band_rows = band_rows.max(1);
+    polygonize_bands(
+        width,
+        height,
+        vertex_rows.div_ceil(band_rows),
+        source,
+        None,
+        |b| {
+            let start = b * band_rows;
+            start..(start + band_rows).min(vertex_rows)
+        },
+    )
+}
+
+/// Trace a contiguous partition of the vertex rows, supplied in ascending
+/// order. This allows stripes to end exactly at raster tile boundaries.
+pub fn polygonize_bands(
+    width: usize,
+    height: usize,
+    count: usize,
+    source: &dyn LabelRows,
+    graph_bytes: Option<usize>,
+    rows: impl Fn(usize) -> std::ops::Range<usize> + Sync,
+) -> Result<Vec<Catchment>, String> {
     if width == 0 || height == 0 || width >= u32::MAX as usize || height >= u32::MAX as usize {
         return Err("polygonize needs a nonempty grid under 2^32 - 1 cells a side".into());
     }
-    let band_rows = band_rows.max(1);
-    let vertex_rows = height + 1;
-    let count = vertex_rows.div_ceil(band_rows);
+    let remaining = graph_bytes.map(AtomicUsize::new);
     let bands: Vec<Band> = (0..count)
         .into_par_iter()
         .map(|b| {
-            let r0 = b * band_rows;
-            let r1 = (r0 + band_rows).min(vertex_rows);
-            trace_band(width, height, r0, r1, source)
+            let r = rows(b);
+            trace_band(width, height, r.start, r.end, source, remaining.as_ref())
         })
         .collect::<Result<_, String>>()?;
     let (next, labels, saddle, corners) = resolve(&bands)?;
@@ -234,6 +257,7 @@ fn trace_band(
     r0: usize,
     r1: usize,
     source: &dyn LabelRows,
+    remaining: Option<&AtomicUsize>,
 ) -> Result<Band, String> {
     // Cell rows first..last: the row above the band and the band's own.
     let first = r0.saturating_sub(1);
@@ -286,6 +310,13 @@ fn trace_band(
     let mut stats: Vec<(i32, LabelStats)> = counts.into_iter().collect();
     stats.sort_unstable_by_key(|&(l, _)| l);
 
+    // Corner buffers, successor resolution, ring assembly (including the
+    // pinch map), and the vector writer all scale with boundary complexity.
+    // Charge in small groups so parallel bands stop well before exhausting
+    // the stage's memory. The final charge is reduced to the actual count.
+    const CHUNK: usize = 256;
+    const CORNER_BYTES: usize = 256;
+    let mut charged = 0;
     let mut band = Band {
         corners: Vec::new(),
         labels: Vec::new(),
@@ -357,7 +388,15 @@ fn trace_band(
                     if din == u8::MAX || din == dout {
                         continue;
                     }
-                    let id = band.corners.len() as u32;
+                    let corners = band.corners.len();
+                    if let Some(remaining) = remaining
+                        && corners == charged
+                    {
+                        charge(remaining, CHUNK * CORNER_BYTES)?;
+                        charged += CHUNK;
+                    }
+                    let id = u32::try_from(corners)
+                        .map_err(|_| "too many boundary corners in one band")?;
                     band.corners.push([c as u32, r as u32]);
                     band.labels.push(label);
                     band.saddle.push(saddle);
@@ -435,7 +474,27 @@ fn trace_band(
             }
         }
     }
+    if let Some(remaining) = remaining {
+        remaining.fetch_add((charged - band.corners.len()) * CORNER_BYTES, Relaxed);
+        charge(
+            remaining,
+            96 * (band.top_s.len() + band.bottom_n.len() + band.stats.len()),
+        )?;
+    }
     Ok(band)
+}
+
+fn charge(remaining: &AtomicUsize, bytes: usize) -> Result<(), String> {
+    let mut left = remaining.load(Relaxed);
+    loop {
+        let next = left
+            .checked_sub(bytes)
+            .ok_or("catchment boundaries exceed --max-memory; increase the budget")?;
+        match remaining.compare_exchange_weak(left, next, Relaxed, Relaxed) {
+            Ok(_) => return Ok(()),
+            Err(current) => left = current,
+        }
+    }
 }
 
 impl Band {
@@ -553,13 +612,13 @@ fn split_simple_rings(ring: Vec<[u32; 2]>, out: &mut Vec<Vec<[u32; 2]>>) {
 
 /// Twice the signed area in grid coordinates (rows down): negative for an
 /// exterior ring (counterclockwise on a north-up map), positive for a hole.
-fn area2(ring: &[[u32; 2]]) -> i64 {
+fn area2(ring: &[[u32; 2]]) -> i128 {
     let n = ring.len();
-    let mut sum = 0i64;
+    let mut sum = 0i128;
     for i in 0..n {
         let [x1, y1] = ring[i];
         let [x2, y2] = ring[(i + 1) % n];
-        sum += i64::from(x1) * i64::from(y2) - i64::from(x2) * i64::from(y1);
+        sum += i128::from(x1) * i128::from(y2) - i128::from(x2) * i128::from(y1);
     }
     sum
 }
@@ -594,7 +653,7 @@ fn assemble(cycles: Vec<Cycle>) -> Result<Vec<GridPolygon>, String> {
             rings.push(ring);
         }
     }
-    let mut shells: Vec<(i64, [u32; 4], Vec<[u32; 2]>)> = Vec::new();
+    let mut shells: Vec<(i128, [u32; 4], Vec<[u32; 2]>)> = Vec::new();
     let mut holes: Vec<Vec<[u32; 2]>> = Vec::new();
     for ring in rings {
         let a = area2(&ring);
@@ -839,12 +898,12 @@ mod tests {
             let total: u64 = reference.iter().map(|c| c.stats.cells).sum();
             assert_eq!(total, cells.iter().filter(|&&l| l >= 0).count() as u64);
             for c in &reference {
-                let area: i64 = c
+                let area: i128 = c
                     .polygons
                     .iter()
-                    .map(|p| -area2(&p.exterior) - p.holes.iter().map(|h| area2(h)).sum::<i64>())
+                    .map(|p| -area2(&p.exterior) - p.holes.iter().map(|h| area2(h)).sum::<i128>())
                     .sum();
-                assert_eq!(area, 2 * c.stats.cells as i64);
+                assert_eq!(area, 2 * i128::from(c.stats.cells));
             }
             for band in [1, 2, 3, 5] {
                 let banded = run(width, &cells, band);

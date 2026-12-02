@@ -65,6 +65,17 @@ pub struct StreamSample {
     pub outlet_id: Option<i32>,
 }
 
+/// A threshold hit in a tiled raster. Its full raster coordinate can
+/// exceed 32 bits even when the stream graph's own indices fit in u32.
+#[derive(Clone, Copy, Debug)]
+pub struct SparseSample {
+    pub cell: usize,
+    pub elevation: f32,
+    pub area: f32,
+    pub direction: u8,
+    pub outlet_id: Option<i32>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct StreamOptions<'a> {
     pub ranks: u32,
@@ -171,6 +182,8 @@ pub struct StreamNetwork {
 
 struct Node {
     cell: usize,
+    direction: u8,
+    terminal: bool,
     downstream: u32,
     first_inflow: u32,
     next_inflow: u32,
@@ -202,29 +215,126 @@ pub fn streamnet(
     samples: &[StreamSample],
     options: StreamOptions<'_>,
 ) -> Result<StreamNetwork, String> {
-    if options.ranks == 0 || options.ranks > i32::MAX as u32 {
-        return Err("emulated rank count must be between 1 and 2147483647".into());
-    }
     if direction.len() != grid.cells() || source.len() != grid.cells() {
         return Err("StreamNet inputs must match the grid dimensions".into());
+    }
+    let mut indices = stream_cells(direction, source);
+    if !samples
+        .iter()
+        .all(|sample| indices.next() == Some(sample.cell as usize))
+        || indices.next().is_some()
+    {
+        return Err(
+            "StreamNet samples must match the active stream cells in row-major order".into(),
+        );
+    }
+    let mut order = vec![0; grid.cells()];
+    let mut labels = vec![UNSET; grid.cells()];
+    let links = solve_links(
+        grid,
+        samples.iter().map(|s| SparseSample {
+            cell: s.cell as usize,
+            elevation: s.elevation,
+            area: s.area,
+            outlet_id: s.outlet_id,
+            direction: direction[s.cell as usize],
+        }),
+        |cell, _| source[cell] != 1,
+        options,
+        |_, cell, seed, strahler| {
+            labels[cell] = seed;
+            order[cell] = strahler;
+        },
+    )?;
+    label_watersheds(
+        grid,
+        direction,
+        source,
+        options.single_watershed,
+        &mut labels,
+    );
+    Ok(StreamNetwork {
+        links,
+        labels,
+        order,
+    })
+}
+
+/// Seed of the receiving link and order for one routable stream pixel.
+#[derive(Clone, Copy, Debug)]
+pub struct StreamSeed {
+    pub cell: usize,
+    pub label: i32,
+    pub order: i16,
+}
+
+/// Solves the same network as [streamnet] from row-major Threshold hits.
+/// Unrouteable hits are retained for terminal detection but emit no seed.
+pub fn sparse_streamnet(
+    width: usize,
+    height: usize,
+    samples: &[SparseSample],
+    options: StreamOptions<'_>,
+) -> Result<(Vec<StreamLink>, Vec<StreamSeed>), String> {
+    let grid = Grid::new_wide(width, height).ok_or("invalid StreamNet dimensions")?;
+    if samples.windows(2).any(|pair| pair[0].cell >= pair[1].cell)
+        || samples.last().is_some_and(|s| s.cell >= grid.cells())
+    {
+        return Err("StreamNet samples must be in-bounds and strictly row-major".into());
+    }
+    let routed = || {
+        samples
+            .iter()
+            .copied()
+            .filter(|s| (1..=8).contains(&s.direction))
+    };
+    let mut seeds: Vec<_> = routed()
+        .map(|sample| StreamSeed {
+            cell: sample.cell,
+            label: WATERSHED_NODATA,
+            order: 0,
+        })
+        .collect();
+    let links = solve_links(
+        grid,
+        routed(),
+        |cell, routed| !routed && samples.binary_search_by_key(&cell, |s| s.cell).is_err(),
+        options,
+        |i, _, label, order| {
+            seeds[i].label = label;
+            seeds[i].order = order;
+        },
+    )?;
+    Ok((links, seeds))
+}
+
+fn solve_links(
+    grid: Grid,
+    samples: impl Iterator<Item = SparseSample>,
+    terminal: impl Fn(usize, bool) -> bool,
+    options: StreamOptions<'_>,
+    seed: impl FnMut(usize, usize, i32, i16),
+) -> Result<Vec<StreamLink>, String> {
+    if options.ranks == 0 || options.ranks > i32::MAX as u32 {
+        return Err("emulated rank count must be between 1 and 2147483647".into());
     }
     if options.spacing.len() != 1 && options.spacing.len() != grid.height() {
         return Err("StreamNet spacing must contain one pair or one pair per row".into());
     }
-    let mut indices = stream_cells(direction, source);
-    let mut lookup = HashMap::with_capacity(samples.len());
-    let mut nodes = Vec::with_capacity(samples.len());
+    let count = samples.size_hint().1.unwrap_or(0);
+    let mut lookup = HashMap::with_capacity(count);
+    let mut nodes = Vec::with_capacity(count);
     for sample in samples {
-        let cell = sample.cell as usize;
-        if indices.next() != Some(cell) {
-            return Err(
-                "StreamNet samples must match the active stream cells in row-major order".into(),
-            );
+        if nodes.len() == NONE as usize {
+            return Err("too many stream cells for compact StreamNet graph indices".into());
         }
+        let cell = sample.cell;
         let (x, y) = options.geometry.center(grid, cell);
-        lookup.insert(sample.cell, nodes.len() as u32);
+        lookup.insert(cell, nodes.len() as u32);
         nodes.push(Node {
             cell,
+            direction: sample.direction,
+            terminal: false,
             downstream: NONE,
             first_inflow: NONE,
             next_inflow: NONE,
@@ -241,55 +351,29 @@ pub fn streamnet(
             },
         });
     }
-    if indices.next().is_some() {
-        return Err("StreamNet samples are missing active stream cells".into());
-    }
     for i in 0..nodes.len() {
         let cell = nodes[i].cell;
-        if let Some(next) = grid.neighbor(cell, cell % grid.width(), direction[cell] as usize)
-            && let Some(&next) = lookup.get(&(next as u32))
-        {
-            let j = next as usize;
-            nodes[i].downstream = next;
+        let Some(next) = grid.neighbor(cell, cell % grid.width(), usize::from(nodes[i].direction))
+        else {
+            nodes[i].terminal = true;
+            continue;
+        };
+        let downstream = lookup.get(&next).copied();
+        nodes[i].terminal = terminal(next, downstream.is_some());
+        if let Some(j) = downstream {
+            let j = j as usize;
+            nodes[i].downstream = j as u32;
             nodes[i].next_inflow = nodes[j].first_inflow;
             nodes[j].first_inflow = i as u32;
             nodes[j].pending += 1;
         }
     }
     drop(lookup);
-    distances(grid, direction, &mut nodes, options.spacing)?;
-
-    let mut order = vec![0; grid.cells()];
-    let mut labels = vec![UNSET; grid.cells()];
-    let links = ranks::emulate(
-        grid,
-        direction,
-        source,
-        &mut nodes,
-        options,
-        &mut order,
-        &mut labels,
-    )?;
-    label_watersheds(
-        grid,
-        direction,
-        source,
-        options.single_watershed,
-        &mut labels,
-    );
-    Ok(StreamNetwork {
-        links,
-        labels,
-        order,
-    })
+    distances(grid, &mut nodes, options.spacing)?;
+    ranks::emulate(grid, &mut nodes, options, seed)
 }
 
-fn distances(
-    grid: Grid,
-    direction: &[u8],
-    nodes: &mut [Node],
-    spacing: &[(f64, f64)],
-) -> Result<(), String> {
+fn distances(grid: Grid, nodes: &mut [Node], spacing: &[(f64, f64)]) -> Result<(), String> {
     let mut stack = Vec::new();
     let mut visited = 0;
     for terminal in 0..nodes.len() {
@@ -303,7 +387,7 @@ fn distances(
             let mut inflow = nodes[i].first_inflow;
             while inflow != NONE {
                 let node = &mut nodes[inflow as usize];
-                let code = direction[node.cell];
+                let code = node.direction;
                 let row = if spacing.len() == 1 {
                     0
                 } else {

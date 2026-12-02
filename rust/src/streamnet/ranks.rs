@@ -2,7 +2,7 @@
 
 use super::{LinkMetrics, NONE, Node, StreamCoord, StreamLink, StreamOptions};
 use crate::{DY, Grid, OPPOSITE};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default)]
 struct LinkSet {
@@ -106,22 +106,21 @@ struct Strip {
 
 pub(super) fn emulate(
     grid: Grid,
-    direction: &[u8],
-    source: &[u8],
     nodes: &mut [Node],
     options: StreamOptions<'_>,
-    order: &mut [i16],
-    labels: &mut [i32],
+    mut seed_cell: impl FnMut(usize, usize, i32, i16),
 ) -> Result<Vec<StreamLink>, String> {
     let ranks = options.ranks as usize;
     let strip_height = grid.height() / ranks;
     let populated = if strip_height == 0 { 1 } else { ranks };
     let first_rank = ranks - populated;
     let rank_of = |row: usize| (row / strip_height.max(1)).min(populated - 1);
-    let mut strips: Vec<_> = (0..populated).map(|_| Strip::default()).collect();
+    let mut strips = BTreeMap::<usize, Strip>::new();
     for (i, node) in nodes.iter().enumerate() {
         if node.pending == 0 {
-            strips[rank_of(node.cell / grid.width())]
+            strips
+                .entry(rank_of(node.cell / grid.width()))
+                .or_default()
                 .ready
                 .push_back(i as u32);
         }
@@ -130,37 +129,31 @@ pub(super) fn emulate(
     let mut down = Vec::new();
     let mut up = Vec::new();
     let mut boundary_ready = Vec::new();
-    let mut active: Vec<_> = (0..populated)
-        .filter(|&r| !strips[r].ready.is_empty())
-        .collect();
+    let mut active: Vec<_> = strips.keys().copied().collect();
     while !active.is_empty() {
         for rank in active.drain(..) {
-            let strip = &mut strips[rank];
+            let strip = strips.get_mut(&rank).expect("active strip exists");
             while let Some(i) = strip.ready.pop_front() {
                 let node = &nodes[i as usize];
                 let cell = node.cell;
-                let col = cell % grid.width();
                 let row = cell / grid.width();
-                let code = direction[cell] as usize;
-                let next = grid.neighbor(cell, col, code);
-                let terminal = next.is_none_or(|next| source[next] != 1);
-                let inflows = upstream_links(node, nodes, direction, |cell| {
-                    rank_of(cell / grid.width()) == rank
-                });
+                let code = usize::from(node.direction);
+                let inflows =
+                    upstream_links(node, nodes, |cell| rank_of(cell / grid.width()) == rank);
                 let (link, seed) = process(
                     &mut strip.links,
                     &mut links,
                     node,
                     inflows,
                     ((rank + first_rank) as u32, options.ranks),
-                    terminal,
+                    node.terminal,
                 )?;
-                labels[cell] = if options.single_watershed {
+                let label = if options.single_watershed {
                     1
                 } else {
                     links[seed as usize].link.id
                 };
-                order[cell] = links[link as usize].link.order;
+                seed_cell(i as usize, cell, label, links[link as usize].link.order);
                 let downstream = nodes[i as usize].downstream;
                 nodes[i as usize].link = link;
 
@@ -196,8 +189,16 @@ pub(super) fn emulate(
             strip.skipped_up = 0;
         }
         for send in down.drain(..).chain(up.drain(..)) {
-            strips[send.from].links.remove(&mut links, send.link);
-            strips[send.to].links.prepend(&mut links, send.link);
+            strips
+                .get_mut(&send.from)
+                .expect("sending strip exists")
+                .links
+                .remove(&mut links, send.link);
+            strips
+                .entry(send.to)
+                .or_default()
+                .links
+                .prepend(&mut links, send.link);
             let sender = &mut nodes[send.source as usize];
             sender.border_link = sender.link;
             if send.destination != NONE {
@@ -220,15 +221,16 @@ pub(super) fn emulate(
             if nodes[node as usize].pending != 0 {
                 continue;
             }
-            if strips[rank].ready.is_empty() {
+            let ready = &mut strips.get_mut(&rank).expect("receiving strip exists").ready;
+            if ready.is_empty() {
                 active.push(rank);
             }
-            strips[rank].ready.push_back(node);
+            ready.push_back(node);
         }
     }
 
     let mut emitted = Vec::with_capacity(links.len());
-    for strip in strips {
+    for strip in strips.into_values() {
         let mut cursor = strip.links.head;
         while let Some(index) = cursor {
             let entry = &mut links[index as usize];
@@ -249,17 +251,12 @@ fn decrement(nodes: &mut [Node], index: u32) -> bool {
     *pending == 0
 }
 
-fn upstream_links(
-    node: &Node,
-    nodes: &[Node],
-    direction: &[u8],
-    is_local: impl Fn(usize) -> bool,
-) -> [u32; 8] {
+fn upstream_links(node: &Node, nodes: &[Node], is_local: impl Fn(usize) -> bool) -> [u32; 8] {
     let mut neighbors = [NONE; 8];
     let mut incoming = node.first_inflow;
     while incoming != NONE {
         let inflow = &nodes[incoming as usize];
-        let slot = OPPOSITE[direction[inflow.cell] as usize] as usize - 1;
+        let slot = OPPOSITE[usize::from(inflow.direction)] as usize - 1;
         neighbors[slot] = if is_local(inflow.cell) {
             inflow.link
         } else {

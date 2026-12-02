@@ -532,13 +532,12 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     context.stages.end(open);
 
-    let then =
-        |context: &mut Context<'_>, drainage| network_and_vectors(context, &info, qa, drainage);
     let summary = if tiled {
-        let drainage = crate::delineate_tiled::drainage(&mut context, dem)?;
-        then(&mut context, drainage)?
+        crate::delineate_tiled::run(&mut context, dem, &info, qa)?
     } else {
-        in_memory(&mut context, dem, then)?
+        in_memory(&mut context, dem, |context, drainage| {
+            network_and_vectors(context, &info, qa, drainage)
+        })?
     };
 
     let total_s = total.elapsed().as_secs_f64();
@@ -600,14 +599,6 @@ fn wants_tiled(execution: &ExecutionOptions, width: usize, cells: u64) -> Result
             tiled
         }
     };
-    if tiled && cells > u64::from(u32::MAX) {
-        // StreamNet and the catchment labels still run on whole grids.
-        return Err(
-            "tiled delineate runs StreamNet in memory (until WP-D7B), which supports up to \
-             4,294,967,295 cells"
-                .into(),
-        );
-    }
     Ok(tiled)
 }
 
@@ -678,6 +669,24 @@ fn spawn<'scope, 'env>(
 }
 
 impl Context<'_> {
+    pub(crate) fn stream_options(&self, height: usize) -> StreamOptions<'_> {
+        let (dx, dy) = self.spacing[if self.spacing.len() == 1 {
+            0
+        } else {
+            height / 2
+        }];
+        StreamOptions {
+            ranks: self.request.ranks,
+            single_watershed: false,
+            geometry: StreamGeometry {
+                transform: self.header.geo_transform(),
+                geographic: self.header.crs().is_geographic(),
+            },
+            spacing: &self.spacing,
+            cell_area: dx * dy,
+        }
+    }
+
     /// Waits for the jobs and records their times as background stages.
     fn join(&mut self, running: Running<'_>) -> Result<()> {
         let done = running
@@ -1017,29 +1026,13 @@ fn network_and_vectors(
     } = drainage;
     let request = context.request;
     let stage = context.stages.begin("streamnet");
-    let spacing = &context.spacing;
-    let (dx, dy) = spacing[if spacing.len() == 1 {
-        0
-    } else {
-        grid.height() / 2
-    }];
-    let geometry = StreamGeometry {
-        transform: context.header.geo_transform(),
-        geographic: context.header.crs().is_geographic(),
-    };
     let stream_cells = samples.len();
     let network = streamnet(
         grid,
         &direction,
         &source,
         &samples,
-        StreamOptions {
-            ranks: request.ranks,
-            single_watershed: false,
-            geometry,
-            spacing,
-            cell_area: dx * dy,
-        },
+        context.stream_options(grid.height()),
     )?;
     drop((direction, source, samples));
     context.stages.end(stage);
@@ -1080,6 +1073,17 @@ fn network_and_vectors(
         traced
     })?;
     drop((order, labels, links, valid, edge));
+    write_vectors(context, info, &qa, catchments, &streams)
+}
+
+pub(crate) fn write_vectors(
+    context: &mut Context<'_>,
+    info: &GridInfo,
+    qa: &Qa,
+    catchments: Vec<polygonize::Catchment>,
+    streams: &crate::polygonize_cmd::Streams,
+) -> Result<Value> {
+    let request = context.request;
     if catchments.is_empty() {
         return Err("NO_QUALIFIED_CANDIDATES: stream threshold produced no catchments".into());
     }
@@ -1089,9 +1093,9 @@ fn network_and_vectors(
     let path = |name: &str| request.product(name).to_string_lossy().into_owned();
     let summary = write_products(
         &catchments,
-        &streams,
+        streams,
         info,
-        &qa,
+        qa,
         request.edge_check,
         request.method.name(),
         &Products {
@@ -1119,6 +1123,30 @@ fn vectors(
     valid: &[u64],
     edge: &[u64],
 ) -> Result<(Vec<polygonize::Catchment>, crate::polygonize_cmd::Streams)> {
+    let streams = write_streams(context, info, links)?;
+    let stage = context.stages.begin("polygonize");
+    let source = MemorySource {
+        width: grid.width(),
+        labels,
+        valid,
+        edge,
+        qa,
+    };
+    let catchments = polygonize::polygonize(
+        grid.width(),
+        grid.height(),
+        &source,
+        polygonize::default_band_rows(grid.width(), grid.height()),
+    )?;
+    context.stages.end(stage);
+    Ok((catchments, streams))
+}
+
+pub(crate) fn write_streams(
+    context: &mut Context<'_>,
+    info: &GridInfo,
+    links: &[taudem_rs::streamnet::StreamLink],
+) -> Result<crate::polygonize_cmd::Streams> {
     let request = context.request;
     let stage = context.stages.begin("write.streams");
     let (net, _temp) = match &request.natives {
@@ -1149,22 +1177,7 @@ fn vectors(
     let streams = read_streams(&net.to_string_lossy(), info)?;
     context.stages.end(stage);
 
-    let stage = context.stages.begin("polygonize");
-    let source = MemorySource {
-        width: grid.width(),
-        labels,
-        valid,
-        edge,
-        qa,
-    };
-    let catchments = polygonize::polygonize(
-        grid.width(),
-        grid.height(),
-        &source,
-        polygonize::default_band_rows(grid.width(), grid.height()),
-    )?;
-    context.stages.end(stage);
-    Ok((catchments, streams))
+    Ok(streams)
 }
 
 // --------------------------------------------------------------------------

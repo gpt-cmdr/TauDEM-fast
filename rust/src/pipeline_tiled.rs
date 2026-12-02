@@ -531,6 +531,19 @@ pub fn pipeline_tiled_in(
     read: &ReadDem<'_>,
     sinks: &PipelineSinks<'_>,
 ) -> Result<PipelineOutcome> {
+    pipeline_tiled_in_with_codes(plan, options, spacing, cache, read, sinks, None)
+}
+
+/// Fused pipeline with optional retention of D8 directions for a later tiled stage.
+pub fn pipeline_tiled_in_with_codes(
+    plan: &PipelinePlan,
+    options: &PipelineOptions,
+    spacing: &[(f64, f64)],
+    cache: &TileCache,
+    read: &ReadDem<'_>,
+    sinks: &PipelineSinks<'_>,
+    retain_codes: Option<&crate::tiling::TileStore<u8>>,
+) -> Result<PipelineOutcome> {
     let spec = plan.spec;
     let workers = plan.workers;
     let cache = cache.clone();
@@ -550,7 +563,13 @@ pub fn pipeline_tiled_in(
     // Pass B: filled tiles straight into D8.
     let mut d8 = TiledD8::new(spec, FEL_NODATA, spacing, &cache, options.schedule)?;
     d8.set_workers(workers);
-    let codes = cache.store::<u8>("pipeline.p", StoreOptions::default());
+    let local_codes;
+    let codes = if let Some(retained) = retain_codes {
+        retained
+    } else {
+        local_codes = cache.store::<u8>("pipeline.p", StoreOptions::default());
+        &local_codes
+    };
     let code_borders = BorderTable::new(spec, DIRECTION_NODATA);
     let deliver = |id: TileId, dirs: &[u8]| -> Result<()> {
         if let Some(p) = sinks.p {
@@ -639,7 +658,7 @@ pub fn pipeline_tiled_in(
     let dual = area.check_contamination
         && (sinks.ad8_nc.is_some() || (sinks.edge.is_some() && primary_unchecked));
     let tiles = AreaTiles::new(spec, area.with_dual_output(dual))?;
-    let stored = StoredDirections::new(&codes, &code_borders, false);
+    let stored = StoredDirections::new(codes, &code_borders, false);
     let mut buffers: Vec<(Vec<u8>, AreaScratch, Vec<u8>)> = (0..workers.min(count))
         .map(|_| (Vec::new(), AreaScratch::new(), Vec::new()))
         .collect();
@@ -659,7 +678,7 @@ pub fn pipeline_tiled_in(
 
     // Pass E: final areas, in reverse of Pass D's order (see the module
     // documentation), each tile's codes dropped after their last use.
-    let last = StoredDirections::new(&codes, &code_borders, true);
+    let last = StoredDirections::new(codes, &code_borders, retain_codes.is_none());
     // The checked area goes to the edge sink, with the tile's valid cells,
     // and to the primary sink unless that is unchecked.
     let checked = |id: TileId, rect: Rect, data: &[f32]| -> Result<()> {

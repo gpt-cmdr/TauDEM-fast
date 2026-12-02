@@ -1,101 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `delineate --mode tiled`: PitRemove, D8FlowDir, dual AreaD8, Threshold
-//! and the four COGs in the fused tiled pipeline
-//! ([`taudem_rs::pipeline_tiled`]), within `--max-memory`.
-//!
-//! StreamNet and the catchment polygonizer are not tiled yet (WP-D7B), so
-//! this mode keeps what they read as whole grids, filled tile by tile: the
-//! final D8 codes (1 byte per cell, from Pass B or C), the stream mask
-//! (1 byte, from Pass E) and the DEM's valid cells and edge flags (a bit
-//! each, from Pass E). The filled elevations StreamNet needs at stream
-//! cells wait compressed in the pipeline's tile cache from Pass B until
-//! Pass E has thresholded the tile. After the pipeline, StreamNet adds its
-//! label (4 bytes) and order (2 bytes) grids and its sparse stream graph,
-//! as in memory: about 8.3 bytes per cell plus about 60 bytes per stream
-//! cell, which `--max-memory` does not cover.
+//! Out-of-core D8 delineation and StreamNet.
 
-use std::cell::UnsafeCell;
+mod labels;
+
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
-use serde_json::json;
+use rayon::prelude::*;
+use serde_json::{Value, json};
 use taudem_rs::area_tiled::AreaOptions;
-use taudem_rs::cog;
+use taudem_rs::cog::{self, CogProduct};
 use taudem_rs::d8_tiled::SteepSchedule;
 use taudem_rs::pipeline_tiled::{
-    PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, pipeline_tiled_in, plan,
+    PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, pipeline_tiled_in_with_codes,
+    plan,
 };
-use taudem_rs::streamnet::StreamSample;
+use taudem_rs::polygonize;
+use taudem_rs::streamnet::{SparseSample, WATERSHED_NODATA, sparse_streamnet};
+use taudem_rs::streamnet_tiled::Watersheds;
 use taudem_rs::threshold::{STREAM_NODATA, threshold};
 use taudem_rs::tiling::{
-    AsyncTileWriter, ExecutionOptions, HaloWindow, Rect, StoreOptions, Tier, TileCache, TileId,
-    workers,
+    self, AsyncTileWriter, ExecutionOptions, HaloWindow, Rect, StoreOptions, Tier, TileCache,
+    TileId, TileSpec, workers,
 };
 use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA, profile};
 use terrio::{RasterDataset, RasterElement};
 
-use crate::delineate::{Context, Drainage};
+use crate::delineate::{Context, write_streams, write_vectors};
 use crate::io::{CogRequest, P_NODATA, Raster, Result, band_bytes, tile_writer};
-use crate::tiled_pipeline::{Cogs, report, report_plan};
+use crate::polygonize_cmd::{GridInfo, Qa};
+use crate::tiled_pipeline::{Cogs, finish_cogs, report, report_plan};
+use labels::{LabelSource, LabelTiles};
 
-/// Bytes per cell of the whole grids kept for StreamNet during the
-/// pipeline: codes, stream mask, valid and edge bits.
-const RESIDENT_BYTES_PER_CELL: f64 = 2.25;
+const VALID: u8 = 1;
+const EDGE: u8 = 2;
 
-/// The RAM the compressed filled tiles may hold before they spill.
-const FILLED_CACHE_BYTES: u64 = 64 << 20;
-
-/// A whole grid written tile by tile: every tile's core is disjoint, and
-/// each is written by one worker at a time.
-struct TileGrid<T> {
-    width: usize,
-    data: UnsafeCell<Vec<T>>,
-}
-
-// SAFETY: `write` touches only the cells of one tile's core rectangle, and
-// the pipeline delivers each tile's directions (Pass B or C) and areas
-// (Pass E) exactly once, so concurrent writes never overlap; the grid is
-// read only after the pipeline has returned.
-unsafe impl<T: Send> Sync for TileGrid<T> {}
-
-impl<T: Copy> TileGrid<T> {
-    fn new(width: usize, height: usize, fill: T) -> Self {
-        Self {
-            width,
-            data: UnsafeCell::new(vec![fill; width * height]),
-        }
-    }
-
-    fn write(&self, rect: Rect, values: impl Iterator<Item = T>) {
-        // SAFETY: see the `Sync` implementation.
-        let data = unsafe { &mut *self.data.get() };
-        let mut values = values;
-        for row in rect.y..rect.bottom() {
-            let start = row * self.width + rect.x;
-            for cell in &mut data[start..start + rect.width] {
-                *cell = values.next().expect("a value per core cell");
-            }
-        }
-    }
-
-    fn get(&self, x: usize, y: usize) -> T {
-        // SAFETY: called for a tile whose cells are no longer written.
-        unsafe { (&*self.data.get())[y * self.width + x] }
-    }
-
-    fn into_inner(self) -> Vec<T> {
-        self.data.into_inner()
-    }
-}
-
-fn atomic_bits(cells: usize) -> Vec<AtomicU64> {
-    (0..cells.div_ceil(64)).map(|_| AtomicU64::new(0)).collect()
-}
-
-fn set_bit(bits: &[AtomicU64], i: usize) {
-    bits[i / 64].fetch_or(1 << (i % 64), Relaxed);
-}
+/// Reserve for the peak of samples, nodes, links, coordinates, queues,
+/// and the downstream vector representation, including spare capacities.
+const STREAM_BYTES_PER_SAMPLE: u64 = 640;
 
 /// A background native writer.
 struct Native<T> {
@@ -130,7 +72,7 @@ impl<T: RasterElement + Default> Native<T> {
     }
 }
 
-/// The native files written as tiles; the rest come from whole grids.
+/// Native D8 files written during the fused pipeline.
 const TILED_NATIVES: [&str; 6] = [
     "filled_dem.tif",
     "d8_slope.tif",
@@ -140,12 +82,15 @@ const TILED_NATIVES: [&str; 6] = [
     "stream_mask.tif",
 ];
 
-pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainage> {
+pub(crate) fn run(
+    context: &mut Context<'_>,
+    mut raster: Raster,
+    info: &GridInfo,
+    qa: Qa,
+) -> Result<Value> {
     let request = context.request;
     let execution = &request.execution;
-    let grid = raster.grid()?;
-    let (width, height) = (grid.width(), grid.height());
-    let cells = grid.cells();
+    let (width, height) = raster.dimensions();
     let threads = workers::threads();
     let edge_check = request.edge_check;
     let area = AreaOptions::new(edge_check);
@@ -165,38 +110,36 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
         )
     };
     let mut plan = layout(execution)?;
-    // Charge the striped reader's bands, the streaming COG writers and the
-    // grids kept for StreamNet to the budget, as `pipeline` does.
     let (tw, th) = plan.spec.tile_size();
     let bands = band_bytes(&raster, tw, th);
     let writer_bytes = cog::streaming_bytes(width);
-    let cog_slots: u64 = if 8 * writer_bytes <= execution.memory_budget() {
-        2
-    } else {
-        1
-    };
-    let resident = (cells as f64 * RESIDENT_BYTES_PER_CELL) as u64 + FILLED_CACHE_BYTES;
     let budget = execution.memory_budget();
-    if resident + bands + cog_slots * writer_bytes >= budget {
-        println!(
-            "delineate: the grids kept for StreamNet ({:.0} MiB) leave little of --max-memory \
-             ({:.0} MiB) for the tiled pipeline",
-            resident as f64 / (1u64 << 20) as f64,
-            budget as f64 / (1u64 << 20) as f64
-        );
-    }
+    let max_samples = (budget / 2 / STREAM_BYTES_PER_SAMPLE) as usize;
+    let resident = 64 * max_samples as u64;
+    let reserve = bands + writer_bytes + resident;
     let reduced = ExecutionOptions {
         max_memory: Some(
             budget
-                .saturating_sub(bands + cog_slots * writer_bytes + resident)
-                .max(64 << 20),
+                .checked_sub(reserve)
+                .ok_or("--max-memory is too small for delineate's reader and COG buffers")?,
         ),
         ..execution.clone()
     };
     plan = layout(&reduced)?;
+    let (tw, th) = plan.spec.tile_size();
+    let bands = band_bytes(&raster, tw, th);
     plan.budget = budget;
     plan.reserve_bytes += bands + resident;
-    plan.writer_bytes += cog_slots * writer_bytes;
+    plan.writer_bytes += writer_bytes;
+    if plan.reserve_bytes
+        + plan.perimeter_bytes
+        + plan.writer_bytes
+        + plan.cache_bytes
+        + plan.workers as u64 * plan.worker_bytes
+        > budget
+    {
+        return Err("--max-memory is too small for the delineate tile plan".into());
+    }
     report_plan(&plan);
 
     let header = context.header.clone();
@@ -220,13 +163,9 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
 
     let stage = context.stages.begin("tiled_pipeline");
     let start = Instant::now();
-    let directions = TileGrid::new(width, height, DIRECTION_NODATA);
-    let source = TileGrid::new(width, height, 0u8);
-    let valid = atomic_bits(cells);
-    let edge = atomic_bits(cells);
-    let samples: Mutex<Vec<StreamSample>> = Mutex::new(Vec::new());
+    let samples: Mutex<Vec<SparseSample>> = Mutex::new(Vec::new());
     let shorts: Mutex<Vec<Vec<i16>>> = Mutex::new(Vec::new());
-    let stats = loop {
+    let (stats, directions, coverage, pending_cogs) = loop {
         let fel_out = Native::<f32>::create(
             context,
             "filled_dem.tif",
@@ -268,30 +207,22 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
             f64::from(STREAM_NODATA),
         )?;
         let cache = TileCache::new(execution.cache_config(plan.cache_bytes));
-        let cogs = Cogs::create(&cog_request, &header, spec, &cache, cog_slots as usize)?;
-        // Filled tiles wait for Pass E's stream cells, compressed, in a
-        // store of their own that spills to the scratch directory: in the
-        // pipeline's cache they would crowd out the layers its passes
-        // reuse (ELC at 8G: 427 s instead of 147 s).
-        let filled_cache = TileCache::new(execution.cache_config(FILLED_CACHE_BYTES));
-        let filled = filled_cache.store::<f32>(
-            "delineate.filled",
-            StoreOptions {
-                initial: Tier::Compressed,
-                ..StoreOptions::default()
-            },
-        );
-        for bits in [&valid, &edge] {
-            bits.iter().for_each(|w| w.store(0, Relaxed));
-        }
+        // One active writer gives Terrio's tile compression pool the full
+        // machine once the pipeline is done and bounds its row buffers.
+        let cogs = Cogs::create(&cog_request, &header, spec, &cache, 1)?;
+        let store_options = StoreOptions {
+            initial: Tier::Compressed,
+            ..StoreOptions::default()
+        };
+        let directions = cache.store::<u8>("delineate.direction", store_options);
+        let coverage = cache.store::<u8>("delineate.coverage", store_options);
         samples.lock().unwrap_or_else(|p| p.into_inner()).clear();
 
         let fel_sink = |id: TileId, data: &[f32]| {
             if let Some(out) = &fel_out {
                 out.writer.submit_region(spec.rect(id), data)?;
             }
-            cogs.fel.submit_map(id, data, cog::filled_value)?;
-            filled.put(id, data)
+            cogs.fel.submit_map(id, data, cog::filled_value)
         };
         let sd8_sink = |id: TileId, data: &[f32]| {
             let out = sd8_out.as_ref().expect("d8_slope requested");
@@ -321,7 +252,6 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
         };
         let p_sink = |id: TileId, data: &[u8]| {
             let rect = spec.rect(id);
-            directions.write(rect, data.iter().copied());
             if let Some(out) = &p_out {
                 let codes = to_codes(data);
                 let result = out.writer.submit_region(rect, &codes);
@@ -346,57 +276,61 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
                 .unwrap_or_default();
             codes.resize(data.len(), 0);
             threshold(data, SCALAR_NODATA, cutoff, None, &mut codes);
-            source.write(rect, codes.iter().map(|&c| u8::from(c == 1)));
             let written = src_out
                 .as_ref()
                 .map_or(Ok(()), |out| out.writer.submit_region(rect, &codes));
-            let mut found = Vec::new();
-            for (i, &c) in codes.iter().enumerate() {
-                let (x, y) = (rect.x + i % rect.width, rect.y + i / rect.width);
-                if c == 1 && (1..=8).contains(&directions.get(x, y)) {
-                    found.push(StreamSample {
-                        cell: (y * width + x) as u32,
+            let result = (|| {
+                written?;
+                let count = codes.iter().filter(|&&c| c == 1).count();
+                if count == 0 {
+                    return Ok(());
+                }
+                let dir = directions.get(id)?.ok_or_else(|| {
+                    tiling::Error::Invalid(format!("no directions kept for {id:?}"))
+                })?;
+                let mut samples = samples.lock().unwrap_or_else(|p| p.into_inner());
+                if samples.len() + count > max_samples {
+                    return Err(tiling::Error::Invalid(
+                        "stream graph exceeds --max-memory; increase the budget or stream threshold".into(),
+                    ));
+                }
+                samples.extend(codes.iter().enumerate().filter_map(|(i, &c)| {
+                    if c != 1 {
+                        return None;
+                    }
+                    let (x, y) = (rect.x + i % rect.width, rect.y + i / rect.width);
+                    Some(SparseSample {
+                        cell: y * width + x,
                         elevation: 0.0,
                         area: data[i],
                         outlet_id: None,
-                    });
-                }
-            }
+                        direction: dir[i],
+                    })
+                }));
+                Ok(())
+            })();
             give_back(codes);
-            written?;
-            match filled.take(id)? {
-                Some(z) if !found.is_empty() => {
-                    for sample in &mut found {
-                        let cell = sample.cell as usize;
-                        let (x, y) = (cell % width, cell / width);
-                        sample.elevation = z[(y - rect.y) * rect.width + (x - rect.x)];
-                    }
-                    samples
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .extend(found);
-                }
-                Some(_) => {}
-                None if found.is_empty() => {}
-                None => {
-                    return Err(taudem_rs::tiling::Error::Invalid(format!(
-                        "no filled tile kept for {id:?}"
-                    )));
-                }
-            }
+            result?;
             Ok(())
         };
         // The checked area and the DEM's valid cells.
         let edge_sink = |id: TileId, rect: Rect, checked: &[f32], valid_cells: &[u8]| {
-            for (i, (&ok, &a)) in valid_cells.iter().zip(checked).enumerate() {
-                let cell = (rect.y + i / rect.width) * width + rect.x + i % rect.width;
-                if ok != 0 {
-                    set_bit(&valid, cell);
-                    if a == SCALAR_NODATA {
-                        set_bit(&edge, cell);
-                    }
-                }
-            }
+            coverage.put_owned(
+                id,
+                valid_cells
+                    .iter()
+                    .zip(checked)
+                    .map(|(&v, &a)| {
+                        if v == 0 {
+                            0
+                        } else if a == SCALAR_NODATA {
+                            VALID | EDGE
+                        } else {
+                            VALID
+                        }
+                    })
+                    .collect(),
+            )?;
             if let Some(out) = &checked_out {
                 out.writer.submit_region(rect, checked)?;
             }
@@ -418,7 +352,15 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
             directions: Some(&directions_sink),
             edge: Some(&edge_sink),
         };
-        let outcome = pipeline_tiled_in(&plan, &options, &context.spacing, &cache, &read, &sinks)?;
+        let outcome = pipeline_tiled_in_with_codes(
+            &plan,
+            &options,
+            &context.spacing,
+            &cache,
+            &read,
+            &sinks,
+            Some(&directions),
+        )?;
         match outcome {
             PipelineOutcome::Done(stats) => {
                 let finishing = context.stages.begin("tiled_pipeline.finish_writers");
@@ -428,10 +370,10 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
                 Native::finish(ad8_out, "ad8")?;
                 Native::finish(checked_out, "ad8_checked")?;
                 Native::finish(src_out, "src")?;
-                cogs.finish()?;
-                drop(filled);
+                let (fel, pending_cogs) = cogs.split();
+                finish_cogs([(fel, CogProduct::FilledDem)])?;
                 context.stages.end(finishing);
-                break stats;
+                break (stats, directions, coverage, pending_cogs);
             }
             PipelineOutcome::CrossingDetected => {
                 drop((fel_out, sd8_out, p_out, ad8_out, checked_out, src_out, cogs));
@@ -477,14 +419,140 @@ pub fn drainage(context: &mut Context<'_>, mut raster: Raster) -> Result<Drainag
     drop(dem);
 
     let mut samples = samples.into_inner().unwrap_or_else(|p| p.into_inner());
+    let stage = context.stages.begin("streamnet.elevations");
+    sample_elevations(
+        &request.product("filled_dem.tif"),
+        width,
+        height,
+        &mut samples,
+    )?;
+    context.stages.end(stage);
+    let stage = context.stages.begin("streamnet");
     samples.sort_unstable_by_key(|s| s.cell);
-    let into_bits = |bits: Vec<AtomicU64>| bits.into_iter().map(AtomicU64::into_inner).collect();
-    Ok(Drainage {
-        grid,
-        direction: directions.into_inner(),
-        source: source.into_inner(),
-        samples,
-        valid: into_bits(valid),
-        edge: into_bits(edge),
-    })
+    let (links, seeds) = sparse_streamnet(width, height, &samples, context.stream_options(height))?;
+    drop(samples);
+    context.stages.end(stage);
+    let stream_cells = seeds.len();
+    context.counts.push(("stream_cells", json!(stream_cells)));
+    context.counts.push(("links", json!(links.len())));
+
+    let stage = context.stages.begin("watershed.perimeter");
+    let watersheds = Watersheds::solve(spec, &directions, seeds, plan.workers)?;
+    context.stages.end(stage);
+
+    let stage = context.stages.begin("watershed.tiles");
+    let labels = LabelTiles::new(spec, &directions.cache());
+    let w = Native::<i32>::create(
+        context,
+        "catchment_labels.tif",
+        &header,
+        &plan,
+        f64::from(WATERSHED_NODATA),
+    )?;
+    let ord = Native::<i16>::create(
+        context,
+        "original_strahler_order.tif",
+        &header,
+        &plan,
+        f64::from(i16::MIN),
+    )?;
+    workers::run::<LabelScratch>(plan.workers, spec.tile_count(), |s, index| {
+        let id = spec.id_at(index);
+        let rect = spec.rect(id);
+        directions.get_into(id, &mut s.direction)?;
+        directions.remove(id);
+        coverage.get_into(id, &mut s.coverage)?;
+        coverage.remove(id);
+        watersheds.emit(
+            id,
+            &s.direction,
+            &mut s.trace,
+            &mut s.labels,
+            ord.as_ref().map(|_| &mut s.order),
+        );
+        if let Some(w) = &w {
+            w.writer.submit_region(rect, &s.labels)?;
+        }
+        if let Some(ord) = &ord {
+            ord.writer.submit_region(rect, &s.order)?;
+        }
+        labels.store(id, &s.labels, &s.coverage)?;
+        Ok(0)
+    })?;
+    drop((directions, coverage, watersheds));
+    Native::finish(w, "w")?;
+    Native::finish(ord, "ord")?;
+    context.stages.end(stage);
+
+    let stage = context.stages.begin("finish_cogs");
+    finish_cogs(pending_cogs)?;
+    context.stages.end(stage);
+
+    let streams = write_streams(context, info, &links)?;
+    drop(links);
+    let stage = context.stages.begin("polygonize");
+    let band_bytes = (width as u64 * (8 * (labels.rows_per_band as u64 + 1) + 24))
+        * threads.min(labels.count) as u64;
+    let graph_bytes = budget
+        .checked_sub(
+            plan.cache_bytes
+                + band_bytes
+                + (budget / 8).min(64 << 20)
+                + (stream_cells as u64 * 128),
+        )
+        .ok_or("--max-memory is too small for polygonize's working bands")?;
+    let catchments = polygonize::polygonize_bands(
+        width,
+        height,
+        labels.count,
+        &LabelSource {
+            tiles: &labels,
+            qa: &qa,
+        },
+        Some(graph_bytes as usize),
+        |band| labels.rows(band),
+    )?;
+    drop(labels);
+    context.stages.end(stage);
+    write_vectors(context, info, &qa, catchments, &streams)
+}
+
+/// The filled COG is lossless on every active stream cell. Read only its
+/// blocks that contain Threshold hits, once per block, after it finishes.
+fn sample_elevations(
+    path: &std::path::Path,
+    width: usize,
+    height: usize,
+    samples: &mut [SparseSample],
+) -> Result<()> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let spec = TileSpec::new(width, height, cog::COG_BLOCK, cog::COG_BLOCK)?;
+    let tile = |s: &SparseSample| spec.tile_of(s.cell % width, s.cell / width);
+    samples.sort_unstable_by_key(|s| spec.index(tile(s)));
+    let mut raster = Raster::open(&path.to_string_lossy())?;
+    let reader = raster.tile_reader()?;
+    samples
+        .par_chunk_by_mut(|a, b| tile(a) == tile(b))
+        .try_for_each_init(Vec::new, |z, chunk| {
+            let rect = spec.rect(tile(&chunk[0]));
+            z.resize(rect.cells(), 0.0f32);
+            reader.samples(rect, z, |value| value as f32)?;
+            for sample in chunk {
+                let (x, y) = (sample.cell % width, sample.cell / width);
+                sample.elevation = z[(y - rect.y) * rect.width + x - rect.x];
+            }
+            Ok::<(), tiling::Error>(())
+        })?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct LabelScratch {
+    direction: Vec<u8>,
+    coverage: Vec<u8>,
+    trace: Vec<i64>,
+    labels: Vec<i32>,
+    order: Vec<i16>,
 }

@@ -14,6 +14,7 @@ pub mod pitremove_tiled;
 pub mod polygonize;
 pub mod profile;
 pub mod streamnet;
+pub mod streamnet_tiled;
 pub mod threshold;
 pub mod tiling;
 
@@ -54,8 +55,15 @@ impl Grid {
     }
 
     pub fn new(width: usize, height: usize) -> Option<Self> {
+        let grid = Self::new_wide(width, height)?;
+        (grid.cells <= u32::MAX as usize).then_some(grid)
+    }
+
+    // Sparse coordinates can use machine-word indices. The dense kernels
+    // still require the compact indices enforced by Grid::new.
+    pub(crate) fn new_wide(width: usize, height: usize) -> Option<Self> {
         let cells = width.checked_mul(height)?;
-        if cells == 0 || cells > u32::MAX as usize || cells > isize::MAX as usize {
+        if cells == 0 || cells > isize::MAX as usize || width >= isize::MAX as usize {
             return None;
         }
         Some(Self {
