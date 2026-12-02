@@ -11,6 +11,19 @@ dependencies = [
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.8"]
+# polygonize_parity.py: fim-commander's taudem-stage container lock
+# (containers/taudem-stage/requirements.lock), whose versions fix the
+# GeoParquet layout the legacy path writes.
+polygonize = [
+  "geopandas==1.2.0",
+  "numpy==2.4.4",
+  "pandas==2.3.3",
+  "pyarrow==25.0.1",
+  "pyogrio==0.13.0",
+  "pyproj==3.8.0",
+  "rasterio==1.5.2",
+  "shapely==2.1.2",
+]
 
 [tool.uv]
 package = false

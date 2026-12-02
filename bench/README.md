@@ -10,6 +10,7 @@ results all live outside it.
 | `parity.py` | Runs an implementation over the TauDEM-Test-Data cases and compares its outputs with `ReferenceResult`. `parity.py compare A B` compares any two rasters or directories. |
 | `bench.py` | Times pitremove → d8flowdir → aread8 (as separate tools, plus the fused `taudem-rs pipeline`) and records peak memory, TauDEM phase timings and output sizes. `bench.py summarize` turns the results into markdown. |
 | `make_dem.py` | Synthetic DEM generator for 1e6 to 1e9 cells. It writes a tiled, compressed GeoTIFF (BigTIFF when needed) that includes pits, broad flats, nodata holes and an irregular nodata edge. |
+| `polygonize_parity.py` | Runs fim-commander's Python catchment path (`read_taudem_outputs`, `delineation_edge_qa`, `write_delineation_artifacts`) and `taudem-rs polygonize` on the same TauDEM outputs and applies the canonical polygon gate: synthetic adversarial grids, TauDEM-Test-Data StreamNet outputs, or any case directory. Needs the `polygonize` extra (fim-commander's taudem-stage pins). Results: `results/wp-d3-polygonize-2026-12.md`. |
 | `rastercompare.py` | Streaming cell-by-cell comparison, used by both harnesses. Also runs on its own. |
 | `inventory.py` | Writes the test-data inventory in `TEST_DATA.md`. |
 | `cases.json` | Parity cases, transcribed from `testall.bat`: steps, rank counts, outputs, tags. |
