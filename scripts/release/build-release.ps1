@@ -71,8 +71,19 @@ try {
     $zip = [IO.Compression.ZipFile]::Open($tempArchive, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($file in $files.GetEnumerator()) {
-            $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.Value, $file.Key)
+            $entry = $zip.CreateEntry($file.Key, [IO.Compression.CompressionLevel]::Optimal)
             $entry.LastWriteTime = $timestamp
+            $source = [IO.File]::OpenRead($file.Value)
+            try {
+                $destination = $entry.Open()
+                try {
+                    $source.CopyTo($destination)
+                } finally {
+                    $destination.Dispose()
+                }
+            } finally {
+                $source.Dispose()
+            }
         }
         $entry = $zip.CreateEntry('SOURCE.txt')
         $entry.LastWriteTime = $timestamp
