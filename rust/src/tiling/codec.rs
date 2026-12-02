@@ -376,6 +376,10 @@ lane!(u8, u16, u32, u64);
 /// Filters `input` into `output`; `previous` carries the last sample of the
 /// previous chunk for delta, and the new last sample is returned.
 fn forward(input: &[u8], output: &mut [u8], size: usize, filter: Prefilter, previous: u64) -> u64 {
+    if size == 4 && filter == Prefilter::Shuffle {
+        forward_shuffle4(input, output);
+        return u32::from_u64(previous).to_u64();
+    }
     match size {
         1 => forward_lanes::<u8>(input, output, filter, previous),
         2 => forward_lanes::<u16>(input, output, filter, previous),
@@ -386,12 +390,58 @@ fn forward(input: &[u8], output: &mut [u8], size: usize, filter: Prefilter, prev
 }
 
 fn inverse(input: &[u8], output: &mut [u8], size: usize, filter: Prefilter, previous: u64) -> u64 {
+    if size == 4 && filter == Prefilter::Shuffle {
+        inverse_shuffle4(input, output);
+        return u32::from_u64(previous).to_u64();
+    }
     match size {
         1 => inverse_lanes::<u8>(input, output, filter, previous),
         2 => inverse_lanes::<u16>(input, output, filter, previous),
         4 => inverse_lanes::<u32>(input, output, filter, previous),
         8 => inverse_lanes::<u64>(input, output, filter, previous),
         _ => unreachable!("tile elements are 1, 2, 4 or 8 bytes"),
+    }
+}
+
+/// Four-byte plane shuffle (`f32`/`u32` without delta) using disjoint output planes so LLVM
+/// eliminates bounds checks and vectorizes cleanly.
+fn forward_shuffle4(input: &[u8], output: &mut [u8]) {
+    let n = input.len() / 4;
+    let (p0, rest) = output.split_at_mut(n);
+    let (p1, rest) = rest.split_at_mut(n);
+    let (p2, p3) = rest.split_at_mut(n);
+    let p3 = &mut p3[..n];
+    let (words, _) = input.as_chunks::<4>();
+    for ((((&w, o0), o1), o2), o3) in words
+        .iter()
+        .zip(p0.iter_mut())
+        .zip(p1.iter_mut())
+        .zip(p2.iter_mut())
+        .zip(p3.iter_mut())
+    {
+        *o0 = w[0];
+        *o1 = w[1];
+        *o2 = w[2];
+        *o3 = w[3];
+    }
+}
+
+/// Inverse of [`forward_shuffle4`].
+fn inverse_shuffle4(input: &[u8], output: &mut [u8]) {
+    let n = input.len() / 4;
+    let p0 = &input[..n];
+    let p1 = &input[n..2 * n];
+    let p2 = &input[2 * n..3 * n];
+    let p3 = &input[3 * n..4 * n];
+    let (words, _) = output.as_chunks_mut::<4>();
+    for ((((w, &b0), &b1), &b2), &b3) in words
+        .iter_mut()
+        .zip(p0.iter())
+        .zip(p1.iter())
+        .zip(p2.iter())
+        .zip(p3.iter())
+    {
+        *w = [b0, b1, b2, b3];
     }
 }
 
@@ -636,6 +686,27 @@ mod tests {
             blob.len()
         };
         assert!(size(Prefilter::Delta) < size(Prefilter::None));
+    }
+
+    #[test]
+    fn shuffle4_matches_generic_lanes() {
+        for count in [0usize, 1, 3, 17, 1024] {
+            let input: Vec<u8> = (0..count * 4)
+                .map(|i| ((i * 73 + 19) % 251) as u8)
+                .collect();
+            let mut fast_fwd = vec![0u8; input.len()];
+            let mut slow_fwd = vec![0u8; input.len()];
+            forward_shuffle4(&input, &mut fast_fwd);
+            forward_lanes::<u32>(&input, &mut slow_fwd, Prefilter::Shuffle, 0);
+            assert_eq!(fast_fwd, slow_fwd, "forward count={count}");
+
+            let mut fast_inv = vec![0u8; input.len()];
+            let mut slow_inv = vec![0u8; input.len()];
+            inverse_shuffle4(&fast_fwd, &mut fast_inv);
+            inverse_lanes::<u32>(&slow_fwd, &mut slow_inv, Prefilter::Shuffle, 0);
+            assert_eq!(fast_inv, input, "inverse roundtrip count={count}");
+            assert_eq!(fast_inv, slow_inv, "inverse count={count}");
+        }
     }
 
     #[test]

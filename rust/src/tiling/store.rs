@@ -21,6 +21,7 @@
 //! so the layers of a pipeline share one budget.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -515,15 +516,15 @@ impl Inner {
                 Ok(())
             }
             Payload::Compressed(blob) => self.decompress(blob, blob_key, dst),
-            Payload::Spilled(extent) => {
+            Payload::Spilled(extent) => SPILL_BUF.with_borrow_mut(|blob| {
                 let start = Instant::now();
-                let blob = extent.read()?;
+                extent.read_into(blob)?;
                 let t = &self.timers;
                 t.spill_read_ns.fetch_add(elapsed_ns(start), Relaxed);
                 t.spill_reads.fetch_add(1, Relaxed);
                 t.spill_read_bytes.fetch_add(blob.len() as u64, Relaxed);
-                self.decompress(&blob, blob_key, dst)
-            }
+                self.decompress(blob, blob_key, dst)
+            }),
         }
     }
 
@@ -753,23 +754,35 @@ impl<T: TileElement> TileStore<T> {
     /// Removes tile `id` and returns it; an uncompressed tile is returned
     /// without a copy unless another thread is reading it.
     pub fn take(&self, id: TileId) -> Result<Option<Vec<T>>> {
+        let mut dst = Vec::new();
+        Ok(self.take_into(id, &mut dst)?.then_some(dst))
+    }
+
+    /// Removes tile `id` and places its data in `dst`, returning `false` when
+    /// absent. Reuses `dst`'s allocation for compressed and spilled tiles; an
+    /// uncompressed tile is moved into `dst` without copying when unshared.
+    pub fn take_into(&self, id: TileId, dst: &mut Vec<T>) -> Result<bool> {
         let key = self.key(id);
         let entry = self.inner.lock().remove(key);
         let Some(entry) = entry else {
-            return Ok(None);
+            return Ok(false);
         };
         if let Payload::Ram(raw) = entry.payload {
             let any = raw.into_any();
             let tile = any
                 .downcast::<Vec<T>>()
                 .map_err(|_| Error::Invalid("tile of another element type".into()))?;
-            return Ok(Some(
-                Arc::try_unwrap(tile).unwrap_or_else(|shared| shared.as_ref().clone()),
-            ));
+            match Arc::try_unwrap(tile) {
+                Ok(vec) => *dst = vec,
+                Err(shared) => {
+                    dst.clear();
+                    dst.extend_from_slice(shared.as_ref());
+                }
+            }
+            return Ok(true);
         }
-        let mut dst = Vec::new();
-        self.inner.decode(key, &entry.payload, &mut dst)?;
-        Ok(Some(dst))
+        self.inner.decode(key, &entry.payload, dst)?;
+        Ok(true)
     }
 
     /// Removes tile `id`; `false` when it was absent.
@@ -1113,11 +1126,21 @@ struct Extent {
     len: u64,
 }
 
+thread_local! {
+    static SPILL_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
 impl Extent {
     fn read(&self) -> Result<Vec<u8>> {
-        let mut blob = vec![0; self.len as usize];
-        self.file.read_at(&mut blob, self.offset)?;
+        let mut blob = Vec::new();
+        self.read_into(&mut blob)?;
         Ok(blob)
+    }
+
+    fn read_into(&self, dst: &mut Vec<u8>) -> Result<()> {
+        dst.resize(self.len as usize, 0);
+        self.file.read_at(dst, self.offset)?;
+        Ok(())
     }
 }
 
@@ -1376,5 +1399,40 @@ mod tests {
             stats.ram_bytes + stats.compressed_bytes <= 200_000 + 8 * (n as u64) * 4,
             "{stats:?}"
         );
+    }
+
+    #[test]
+    fn take_into_removes_and_reuses_buffer_across_tiers() {
+        let n = 4096;
+        let cache = TileCache::new(CacheConfig::new(256, Some(scratch())));
+        for (tier, name) in [
+            (Tier::Ram, "ram"),
+            (Tier::Compressed, "compressed"),
+            (Tier::Spilled, "spilled"),
+        ] {
+            let store = cache.store::<f32>(
+                name,
+                StoreOptions {
+                    initial: tier,
+                    ..StoreOptions::default()
+                },
+            );
+            let id0 = TileId::new(0, 0);
+            let id1 = TileId::new(1, 0);
+            let data0 = smooth(1, n);
+            let data1 = smooth(2, n);
+            store.put(id0, &data0).unwrap();
+            store.put(id1, &data1).unwrap();
+            let mut dst = Vec::with_capacity(n);
+            assert!(store.take_into(id0, &mut dst).unwrap());
+            assert_eq!(dst, data0);
+            assert!(!store.take_into(id0, &mut dst).unwrap());
+            let ptr = dst.as_ptr();
+            assert!(store.take_into(id1, &mut dst).unwrap());
+            assert_eq!(dst, data1);
+            if tier != Tier::Ram {
+                assert_eq!(dst.as_ptr(), ptr);
+            }
+        }
     }
 }

@@ -334,11 +334,12 @@ pub fn cog_header(dem: &RasterDataset) -> RasterDataset {
 }
 
 /// The heap a streaming [`CogFile`] of `width` columns may hold at once:
-/// the 512-row slab being filled, the writer's copies of it, the rows of
-/// tiles it compresses (`COG_IN_FLIGHT` + 1) and its overview rows,
-/// rounded up from `--profile-json` runs (ELC).
+/// the 512-row slab being filled, the shared slabs retained by Terrio's
+/// in-flight tile compression and overview pyramid builds (`Arc<RasterData>`
+/// without full-slab copies), and overview buffers, rounded up from
+/// `--profile-json` runs (ELC).
 pub fn streaming_bytes(width: usize) -> u64 {
-    8 * (COG_BLOCK * width * 4) as u64
+    6 * (COG_BLOCK * width * 4) as u64
 }
 
 /// How many [`CogTiles`] writer threads may write at once: each writing
@@ -355,6 +356,15 @@ impl WriterSlots {
             free: Mutex::new(slots.max(1)),
             released: Condvar::new(),
         })
+    }
+
+    /// Grants `extra` additional concurrent writer slots and wakes waiting writers.
+    pub fn add_slots(&self, extra: usize) {
+        if extra == 0 {
+            return;
+        }
+        *lock(&self.free) += extra;
+        self.released.notify_all();
     }
 
     fn acquire(&self, cancelled: &AtomicBool) -> Option<SlotGuard<'_>> {
@@ -720,6 +730,21 @@ impl Drop for CogTiles {
     }
 }
 
+/// Lookup table matching [`direction_value`] for every byte code (255 -> [`COG_NODATA`]).
+const DIRECTION_LUT: [f32; 256] = {
+    let mut lut = [0.0f32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        lut[i] = if i as u8 == DIRECTION_NODATA {
+            COG_NODATA
+        } else {
+            i as f32
+        };
+        i += 1;
+    }
+    lut
+};
+
 impl Shared {
     fn check_tile(&self, id: TileId, len: usize) -> Result<crate::tiling::Rect> {
         if self.failed.load(Ordering::Acquire) {
@@ -881,35 +906,49 @@ impl Shared {
         let slabs = self.slabs_per_tile();
         let mut assemble = std::time::Duration::ZERO;
         let mut encode = std::time::Duration::ZERO;
+        // Assemble on the dedicated writer thread without entering Rayon so slab
+        // assembly overlaps Terrio's pool jobs instead of queueing behind them, and
+        // reuse one tile decode buffer to avoid per-tile large-allocation page faults.
+        let mut float_tile = if slabs == 1 {
+            lock(&self.buffers).pop().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut code_tile = Vec::new();
         for (n, first) in (0..height).step_by(COG_BLOCK).enumerate() {
             let start = std::time::Instant::now();
             let rows = (height - first).min(COG_BLOCK);
-            let mut slab = vec![0.0; rows * width];
+            let mut slab = vec![0.0f32; rows * width];
+            let slab_ty = (ty * slabs + n) as u32;
             for tx in 0..spec.tiles_x() {
                 let rect = spec.rect(TileId::new(tx, ty as u32));
-                let id = TileId::new(tx, (ty * slabs + n) as u32);
+                let id = TileId::new(tx, slab_ty);
                 let rows = slab
                     .chunks_exact_mut(width)
                     .map(|r| &mut r[rect.x..rect.x + rect.width]);
                 let missing = || Error::Invalid(format!("missing COG slab {id:?}"));
                 match &self.store {
                     SlabCache::Floats(store) => {
-                        let tile = store.take(id)?.ok_or_else(missing)?;
-                        for (dst, src) in rows.zip(tile.chunks_exact(rect.width)) {
+                        if !store.take_into(id, &mut float_tile)? {
+                            return Err(missing());
+                        }
+                        for (dst, src) in rows.zip(float_tile.chunks_exact(rect.width)) {
                             dst.copy_from_slice(src);
                         }
                         if slabs == 1 {
                             let mut buffers = lock(&self.buffers);
-                            if buffers.len() < 2 {
-                                buffers.push(tile);
+                            if buffers.len() < 8 {
+                                buffers.push(std::mem::take(&mut float_tile));
                             }
                         }
                     }
                     SlabCache::Codes(store) => {
-                        let tile = store.take(id)?.ok_or_else(missing)?;
-                        for (dst, src) in rows.zip(tile.chunks_exact(rect.width)) {
+                        if !store.take_into(id, &mut code_tile)? {
+                            return Err(missing());
+                        }
+                        for (dst, src) in rows.zip(code_tile.chunks_exact(rect.width)) {
                             for (v, &code) in dst.iter_mut().zip(src) {
-                                *v = direction_value(code);
+                                *v = DIRECTION_LUT[usize::from(code)];
                             }
                         }
                     }
@@ -919,6 +958,12 @@ impl Shared {
             let start = std::time::Instant::now();
             file.write_slab(slab)?;
             encode += start.elapsed();
+        }
+        if slabs == 1 && float_tile.capacity() > 0 {
+            let mut buffers = lock(&self.buffers);
+            if buffers.len() < 8 {
+                buffers.push(float_tile);
+            }
         }
         for (kind, elapsed) in [("assemble_us", assemble), ("encode_us", encode)] {
             crate::profile::count_named(
@@ -955,6 +1000,13 @@ mod tests {
         assert_eq!(edge_value(false, 1.0), COG_NODATA);
         assert_eq!(edge_value(true, SCALAR_NODATA), 1.0);
         assert_eq!(edge_value(true, 4.0), 0.0);
+        for code in 0u8..=255 {
+            assert_eq!(
+                DIRECTION_LUT[usize::from(code)].to_bits(),
+                direction_value(code).to_bits(),
+                "code {code}"
+            );
+        }
     }
 
     #[test]
@@ -972,5 +1024,20 @@ mod tests {
             None
         );
         assert_eq!(linear_unit_metres("not wkt"), None);
+    }
+
+    #[test]
+    fn writer_slots_add_slots_wakes_waiter() {
+        let slots = WriterSlots::new(1);
+        let cancelled = AtomicBool::new(false);
+        let first = slots.acquire(&cancelled).expect("first slot");
+        let slots_bg = Arc::clone(&slots);
+        let handle = std::thread::spawn(move || {
+            let cancelled = AtomicBool::new(false);
+            let _second = slots_bg.acquire(&cancelled).expect("second slot");
+        });
+        slots.add_slots(1);
+        handle.join().unwrap();
+        drop(first);
     }
 }

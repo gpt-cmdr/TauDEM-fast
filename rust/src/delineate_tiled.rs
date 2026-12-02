@@ -4,7 +4,8 @@
 mod dinfinity;
 mod labels;
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Once};
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -213,9 +214,16 @@ pub(crate) fn run(
         Ok(plan)
     };
     let prefer_two = 4 * writer_bytes <= budget;
+    let plan1 = plan_for(1)?;
     let (cog_slots, plan) = match prefer_two.then(|| plan_for(2)) {
-        Some(Ok(plan)) => (2, plan),
-        _ => (1, plan_for(1)?),
+        Some(Ok(plan2))
+            if plan2.spec == plan1.spec
+                && plan2.workers == plan1.workers
+                && plan2.cache_bytes >= plan1.cache_bytes / 2 =>
+        {
+            (2, plan2)
+        }
+        _ => (1, plan1),
     };
     report_plan(&plan);
 
@@ -238,10 +246,26 @@ pub(crate) fn run(
     };
     let factor = context.sqmi_per_cell;
 
+    let (tw, th) = spec.tile_size();
+    let area_perimeter_bytes = 16 * 2 * (tw + th) as u64 * spec.tile_count() as u64;
+    // Once Pass C finishes and drops the PitRemove/D8 flat perimeters, Pass E
+    // holds only AreaD8's smaller perimeter table. If a second COG writer slot
+    // fits within the requested budget at that point, grant it as Pass E starts
+    // so flow_accumulation_sqmi begins immediately instead of queuing behind
+    // flow_direction.
+    let pass_e_allows_two = maps_d8
+        && cog_slots < 2
+        && plan
+            .cache_bytes
+            .saturating_add(plan.reserve_bytes)
+            .saturating_add(plan.workers as u64 * plan.worker_bytes)
+            .saturating_add(area_perimeter_bytes)
+            .saturating_add(2 * writer_bytes)
+            <= budget;
     let stage = context.stages.begin("tiled_pipeline");
     let start = Instant::now();
     let shorts: Mutex<Vec<Vec<i16>>> = Mutex::new(Vec::new());
-    let (stats, directions, coverage, pending_cogs, filled, hits) = loop {
+    let (stats, directions, coverage, pending_cogs, cog_slots_handle, pass_e_bumped, filled, hits) = loop {
         let fel_out = Native::<f32>::create(
             context,
             "filled_dem.tif",
@@ -351,8 +375,16 @@ pub(crate) fn run(
             }
             Ok(())
         };
+        let pass_e_slot_once = Once::new();
+        let pass_e_bumped = AtomicBool::new(false);
         // The primary area: COG, natives, Threshold and StreamNet's samples.
         let ad8_sink = |id: TileId, rect: Rect, data: &[f32]| {
+            if pass_e_allows_two {
+                pass_e_slot_once.call_once(|| {
+                    cogs.slots().add_slots((2 - cog_slots) as usize);
+                    pass_e_bumped.store(true, Ordering::Release);
+                });
+            }
             if maps_d8 {
                 cogs.area
                     .submit_map(id, data, |a| cog::accumulation_value(a, factor))?;
@@ -466,11 +498,21 @@ pub(crate) fn run(
                 Native::finish(ad8_out, "ad8")?;
                 Native::finish(checked_out, "ad8_checked")?;
                 Native::finish(src_out, "src")?;
+                let cog_slots_handle = cogs.slots();
                 let (fel, pending_cogs) = cogs.split();
                 finish_cogs([(fel, CogProduct::FilledDem)])?;
                 context.stages.end(finishing);
                 let hits = hits.into_inner().unwrap_or_else(|p| p.into_inner());
-                break (stats, directions, coverage, pending_cogs, filled, hits);
+                break (
+                    stats,
+                    directions,
+                    coverage,
+                    pending_cogs,
+                    cog_slots_handle,
+                    pass_e_bumped.load(Ordering::Acquire),
+                    filled,
+                    hits,
+                );
             }
             PipelineOutcome::CrossingDetected => {
                 drop((fel_out, sd8_out, p_out, ad8_out, checked_out, src_out, cogs));
@@ -486,9 +528,43 @@ pub(crate) fn run(
     } = hits;
     let mut post_e = PostEBudget::new(budget, hard);
     let graph_bytes = hit_count.saturating_mul(STREAM_BYTES_PER_SAMPLE);
+    let tile_cells = (tw.min(width) * th.min(height)) as u64;
+    let perimeter = 2 * (tw + th) as u64 * spec.tile_count() as u64;
+    let native_labels = u64::from(request.natives.is_some()) * 6 * 3 * tile_cells;
+    let labels_working = (16 * tile_cells + native_labels) * plan.workers as u64;
+    let watershed_base =
+        hit_count * 128 + 16 * perimeter + 64 * spec.tile_count() as u64 + labels_working;
+    // Pass A–E tile perimeters are now dropped. When the pipeline ran with one
+    // COG writer slot to protect the Pass A–E cache and did not already grant a
+    // second slot at the start of Pass E, grant it now if two concurrent writers
+    // fit strictly within the post-E budget across every remaining stage without
+    // triggering a budget raise.
+    let rows_per_band = ((16 << 20) / (8 * width))
+        .saturating_sub(1)
+        .clamp(1, th.min(64));
+    let est_band_bytes = (width as u64 * (8 * (rows_per_band as u64 + 1) + 24)) * threads as u64;
+    let est_polygon_base =
+        plan.cache_bytes + est_band_bytes + (budget / 8).min(64 << 20) + (hit_count * 128);
+    let post_e_fits = |slots: u64| {
+        let cache_and_cogs = plan.cache_bytes.saturating_add(slots * writer_bytes);
+        let stream_need = graph_bytes
+            .saturating_mul(2)
+            .max(graph_bytes.saturating_add(cache_and_cogs));
+        let watershed_need = cache_and_cogs.saturating_add(watershed_base);
+        let polygon_need = est_polygon_base.saturating_add(slots * writer_bytes);
+        stream_need.max(watershed_need).max(polygon_need) <= post_e.effective
+    };
+    let active_cog_slots = if pass_e_bumped {
+        2
+    } else if cog_slots < 2 && post_e_fits(2) {
+        cog_slots_handle.add_slots((2 - cog_slots) as usize);
+        2
+    } else {
+        cog_slots
+    };
     // Retain the planner's half-budget reservation for the stream graph.
     // Also check the graph against the known cache and live COG buffers.
-    let cache_and_cogs = plan.cache_bytes + cog_slots * writer_bytes;
+    let cache_and_cogs = plan.cache_bytes + active_cog_slots * writer_bytes;
     post_e.admit(
         graph_bytes
             .saturating_mul(2)
@@ -496,17 +572,8 @@ pub(crate) fn run(
         "stream graph",
     )?;
     debug_assert_eq!(hit_count, samples.len() as u64);
-    let (tw, th) = spec.tile_size();
-    let tile_cells = (tw.min(width) * th.min(height)) as u64;
-    let perimeter = 2 * (tw + th) as u64 * spec.tile_count() as u64;
-    let native_labels = u64::from(request.natives.is_some()) * 6 * 3 * tile_cells;
-    let labels_working = (16 * tile_cells + native_labels) * plan.workers as u64;
     post_e.admit(
-        cache_and_cogs
-            + hit_count * 128
-            + 16 * perimeter
-            + 64 * spec.tile_count() as u64
-            + labels_working,
+        cache_and_cogs + watershed_base,
         "watershed labels and tile perimeters",
     )?;
     if edge_check
@@ -612,20 +679,30 @@ pub(crate) fn run(
     Native::finish(ord, "ord")?;
     context.stages.end(stage);
 
-    let stage = context.stages.begin("finish_cogs");
-    finish_cogs(pending_cogs)?;
-    context.stages.end(stage);
-
     let streams = write_streams(context, info, &links)?;
     drop(links);
-    let stage = context.stages.begin("polygonize");
     let band_bytes = (width as u64 * (8 * (labels.rows_per_band as u64 + 1) + 24))
         * threads.min(labels.count) as u64;
     let polygon_reserve =
         plan.cache_bytes + band_bytes + (budget / 8).min(64 << 20) + (stream_cells as u64 * 128);
-    post_e.admit(polygon_reserve, "polygonize working bands")?;
+    let active_cog_bytes = active_cog_slots * writer_bytes;
+    let mut pending_cogs = Some(pending_cogs);
+    // Overlap the remaining background COG writers with polygonization and vector output whenever
+    // both reserves fit within the effective post-E budget; otherwise finish COGs first so tight
+    // caps never raise unnecessarily.
+    let reserve_with_cogs = polygon_reserve.saturating_add(active_cog_bytes);
+    let polygon_active_reserve = if reserve_with_cogs <= post_e.effective {
+        reserve_with_cogs
+    } else {
+        let stage = context.stages.begin("finish_cogs");
+        finish_cogs(pending_cogs.take().expect("pending cogs"))?;
+        context.stages.end(stage);
+        polygon_reserve
+    };
+    let stage = context.stages.begin("polygonize");
+    post_e.admit(polygon_active_reserve, "polygonize working bands")?;
     let polygon_budget = polygonize::GraphBudget::new(
-        polygon_reserve as usize,
+        polygon_active_reserve as usize,
         usize::try_from(hard).unwrap_or(usize::MAX),
     );
     let catchments = polygonize::polygonize_bands_budgeted(
@@ -646,7 +723,13 @@ pub(crate) fn run(
     context.memory_budget_raise = post_e.raise_record();
     drop(labels);
     context.stages.end(stage);
-    write_vectors(context, info, &qa, catchments, &streams)
+    let summary = write_vectors(context, info, &qa, catchments, &streams)?;
+    if let Some(pending_cogs) = pending_cogs {
+        let stage = context.stages.begin("finish_cogs");
+        finish_cogs(pending_cogs)?;
+        context.stages.end(stage);
+    }
+    Ok(summary)
 }
 
 /// The filled COG is lossless on every active stream cell. Read only its

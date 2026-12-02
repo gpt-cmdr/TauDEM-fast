@@ -6,8 +6,8 @@
 //! ([`taudem_rs::cog`]).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use taudem_rs::area_tiled::AreaOptions;
@@ -72,6 +72,7 @@ pub(crate) struct Cogs {
     pub(crate) p: CogTiles,
     pub(crate) area: CogTiles,
     pub(crate) edge: CogTiles,
+    slots: Arc<cog::WriterSlots>,
 }
 
 impl Cogs {
@@ -108,7 +109,12 @@ impl Cogs {
             p: tiles(CogProduct::FlowDirection)?,
             area: tiles(CogProduct::FlowAccumulationSqmi)?,
             edge: tiles(CogProduct::EdgeContamination)?,
+            slots,
         })
+    }
+
+    pub(crate) fn slots(&self) -> Arc<cog::WriterSlots> {
+        Arc::clone(&self.slots)
     }
 
     pub(crate) fn split(self) -> (CogTiles, [(CogTiles, CogProduct); 3]) {

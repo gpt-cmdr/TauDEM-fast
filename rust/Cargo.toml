@@ -9,7 +9,7 @@ license = "GPL-3.0-only"
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode"] }
 rayon = "1.12"
 serde_json = "1"
-terrio = { git = "https://github.com/CLB-Engineering-Corporation/terrio", rev = "00c61e45979ab0d68064fd781a3562dbd9144219", default-features = false, features = ["geotiff", "parquet"] }
+terrio = { git = "https://github.com/CLB-Engineering-Corporation/terrio", rev = "1d2ce3f14246d35a4e97498ade1fdfe9bc61b59d", default-features = false, features = ["geotiff", "parquet"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
