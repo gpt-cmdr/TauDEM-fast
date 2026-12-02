@@ -2,6 +2,7 @@
 
 mod d8flowdir_tiled;
 mod io;
+mod polygonize_cmd;
 mod streamnet_cli;
 mod threshold_tiled;
 mod tiled_aread8;
@@ -56,7 +57,10 @@ fused: the DEM is read once and every stage shares one tile cache.
 memory. Tiled outputs match the in-memory ones bit for bit; --exact-area
 (tiled aread8 only) instead sums exact integer counts, which differ from
 TauDEM's float sums above 2^24 cells.
-Set RAYON_NUM_THREADS to control the number of worker threads.";
+Set RAYON_NUM_THREADS to control the number of worker threads.
+
+Catchment polygons, stream and outlet GeoParquet, and coverage QA:
+";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
@@ -77,12 +81,17 @@ fn run(args: Vec<String>) -> Result<()> {
             .get(1)
             .is_some_and(|s| matches!(s.as_str(), "-h" | "--help"))
     {
-        println!("{HELP}");
+        println!("{HELP}{}", polygonize_cmd::HELP);
         return Ok(());
     }
     if matches!(command, "--version" | "-V") {
         println!("taudem-rs {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    match command {
+        "polygonize" => return polygonize_cmd::run_polygonize(&args[1..]),
+        "edge-qa" => return polygonize_cmd::run_edge_qa(&args[1..]),
+        _ => {}
     }
     let (required, optional): (&[&str], &[&str]) = match command {
         "pitremove" => (&["-z", "-fel"], &["-4", "-depmask"]),

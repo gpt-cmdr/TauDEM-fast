@@ -62,6 +62,23 @@ impl Raster {
         TileReader::new(&mut self.input)
     }
 
+    /// The declared nodata value of band 1, if any.
+    pub fn nodata_value(&self) -> Option<f64> {
+        self.input.band_nodata(1)
+    }
+
+    pub fn data_type(&self) -> DataType {
+        self.input.band_data_type(1)
+    }
+
+    pub fn geo_transform(&self) -> [f64; 6] {
+        self.input.geo_transform()
+    }
+
+    pub fn crs(&self) -> terrio::crs::SpatialRef {
+        self.input.crs()
+    }
+
     pub fn nodata(&self) -> f32 {
         self.input.band_nodata(1).unwrap_or(-9999.0) as f32
     }

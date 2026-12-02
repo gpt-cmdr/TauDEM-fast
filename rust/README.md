@@ -12,6 +12,8 @@ taudem-rs threshold -ssa area.tif -src src.tif [-thresh 100] [-mask mask.tif]
 taudem-rs pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8.tif]
                    [-4] [-depmask mask.tif] [-nc | --ad8-nc ad8nc.tif]
                    [-src src.tif [-thresh 100]]
+taudem-rs polygonize -w w.tif -fel fel.tif -checked ad8.tif -net net.shp -o DIR [...]
+taudem-rs edge-qa -fel fel.tif -checked ad8.tif -qa qa.json [...]
 ```
 
 Every subcommand also accepts `--profile-json PATH`. The JSON file has the
@@ -106,6 +108,57 @@ The in-memory implementation supports up to 4,294,967,295 cells, subject
 to available memory. The kernels are also available through the library.
 AreaD8 outlet filtering (`-o`) and weight grids (`-wg`) and D8FlowDir
 imposed directions (`-sfdr`) are future work.
+
+## Catchment polygons, GeoParquet and coverage QA
+
+```text
+taudem-rs polygonize -w catchment_labels.tif -fel filled_dem.tif -checked d8_area_checked.tif
+                     -net streams.shp -o DIR
+                     [--parent-domain POLYGONS [--subject-area POLYGONS]] [--no-edge-check]
+                     [--flow-direction-method d8|dinfinity] [--band-rows ROWS]
+                     [--subcatchments PATH] [--streams PATH] [--outlets PATH] [--qa PATH]
+taudem-rs edge-qa    -fel filled_dem.tif -checked d8_area_checked.tif -qa qa.json
+                     [--parent-domain POLYGONS [--subject-area POLYGONS]] [--no-edge-check]
+```
+
+`polygonize` replaces fim-commander's `read_taudem_outputs` normalization
+(`rasterio.features.shapes()` + `geopandas.dissolve()`), the GeoParquet
+writes and `delineation_edge_qa` of `write_delineation_artifacts`. It writes
+`subcatchments.geoparquet`, `streams.geoparquet`, `outlets.geoparquet` and
+`qa.json` into `DIR`. A cell belongs to a catchment when the filled DEM is
+not nodata and its label is not nodata and at least zero (label 0 is TauDEM's
+first link). Each label's 4-connected regions are dissolved into one
+`Polygon` or `MultiPolygon` (`taudem_rs::polygonize`, the specification is
+`docs/rust-port/SCOPE-DELINEATE.md` section 2.2): vertices are grid corners
+mapped as GDAL maps them, `(gt0 + c * gt1) + r * gt2`, rings keep only
+turning vertices, diagonal contacts are pinch points, and `area_sqmi` is
+GEOS's polygon area in CRS units times `ft_per_unit^2 / 5280^2`. A catchment
+is `edge_contaminated` when any of its cells is valid DEM where the checked
+area is nodata. Every label needs a stream (`LINKNO`), as in fim-commander.
+
+The outputs have fim-commander's columns, order, Arrow types (DBF integers
+narrower than 10 digits stay `int32`, as pyogrio reads them) and pandas
+metadata, Snappy pages with dictionaries and chunk statistics, and GeoParquet
+1.1 `geo` metadata whose `crs` is the PROJJSON GeoPandas records (the
+raster's, read from its WKT; for streams the `.prj`'s EPSG definition).
+`qa.json` is byte for byte the file Python writes on Linux (sorted keys,
+two-space indent). Area-of-interest polygons (GeoParquet, GeoJSON or
+shapefile) must already be in the DEM's CRS: fim-commander reprojects them
+with pyproj and writes them in DEM CRS. They are burned as GDAL's
+`all_touched` rasterizer burns them (`taudem_rs::aoi`, adapted from
+terrio's MIT port of GDAL), one band of rows at a time.
+
+The raster is read once, in bands of vertex rows traced in parallel; only
+corners and the links of runs crossing band seams are kept (about 8 bytes
+per corner), so no full-grid buffer is held. A band needs its rows and the
+row above, so the tracer also serves out-of-core tiles. `--band-rows` sets
+the band height (default about four bands per thread, at most 16 MiB of
+labels each); the output never depends on it. `--mode`, `--max-memory` and
+`--tile-size` do not apply to these subcommands.
+
+`bench/polygonize_parity.py` runs fim-commander's Python path and
+`taudem-rs polygonize` on the same inputs and applies the canonical gate
+(see `bench/README.md`).
 
 ## Memory and threads
 
