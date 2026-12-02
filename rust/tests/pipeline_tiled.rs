@@ -261,3 +261,52 @@ fn planner_fits_the_budget_and_shrinks_tiles() {
     let p = plan(100, 67, &execution, None, 8, &area, 4).unwrap();
     assert_eq!(p.spec.tile_size(), (17, 17));
 }
+
+/// A larger `--max-memory` never gives larger tiles or fewer workers, nor a
+/// smaller cache for the same tiles (WP-D7 Part A: ELC ran slower at 4G,
+/// with 2048 tiles, than at 2G with 1024), and the automatic side never
+/// exceeds 2048.
+#[test]
+fn planner_never_trades_a_larger_budget_for_larger_tiles() {
+    let area = AreaOptions::new(true);
+    // ELC, Amite-sized and Tickfaw-sized rasters with 256-cell blocks.
+    for (width, height) in [(35_999, 31_635), (40_000, 32_100), (42_810, 93_226)] {
+        let mut last: Option<(usize, u64, usize)> = None;
+        for gib in [1u64, 2, 3, 4, 6, 8, 12, 16, 24, 32] {
+            let execution = ExecutionOptions {
+                max_memory: Some(gib << 30),
+                ..Default::default()
+            };
+            let Ok(p) = plan(width, height, &execution, Some((256, 256)), 6, &area, 4) else {
+                continue;
+            };
+            let (tw, th) = p.spec.tile_size();
+            let side = tw.max(th);
+            assert!(side <= 2048, "{gib}G {width}x{height}: {p:?}");
+            if let Some((s, cache, workers)) = last {
+                assert!(side <= s, "{gib}G {width}x{height}: {side} after {s}");
+                if side == s {
+                    assert!(p.cache_bytes >= cache, "{gib}G {width}x{height}: {p:?}");
+                }
+                assert!(p.workers >= workers, "{gib}G {width}x{height}: {p:?}");
+            }
+            last = Some((side, p.cache_bytes, p.workers));
+        }
+    }
+    // ELC: 512 from 1.5G (with 6 threads); at 1G the perimeters of 512
+    // tiles do not fit.
+    let at = |mib: u64| {
+        let execution = ExecutionOptions {
+            max_memory: Some(mib << 20),
+            ..Default::default()
+        };
+        plan(35_999, 31_635, &execution, Some((256, 256)), 6, &area, 4)
+            .unwrap()
+            .spec
+            .tile_size()
+    };
+    assert!(at(1024).0 > 512);
+    assert_eq!(at(1536), (512, 512));
+    assert_eq!(at(2048), (512, 512));
+    assert_eq!(at(16 << 10), (512, 512));
+}

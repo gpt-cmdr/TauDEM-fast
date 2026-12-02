@@ -303,6 +303,12 @@ fn report(stats: &PipelineStats) {
             mib(c.spill_write_bytes),
             mib(c.spill_read_bytes),
         );
+        if let Some(t) = pass.process {
+            println!(
+                "    cpu {:.1} s user, {:.1} s kernel, {} page faults",
+                t.user_s, t.kernel_s, t.page_faults
+            );
+        }
     }
     let d8 = &stats.d8;
     println!(

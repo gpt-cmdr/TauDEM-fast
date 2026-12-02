@@ -228,6 +228,33 @@ pub fn process_peaks() -> (Option<u64>, Option<u64>) {
     os::peaks()
 }
 
+/// CPU time and page faults of this process so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ProcessTimes {
+    /// User-mode CPU seconds, summed over threads.
+    pub user_s: f64,
+    /// Kernel-mode CPU seconds (page faults, zeroing, I/O), summed over threads.
+    pub kernel_s: f64,
+    /// Page faults (Windows: all faults, soft and hard; Linux: minor + major).
+    pub page_faults: u64,
+}
+
+impl ProcessTimes {
+    /// What was spent between `before` and `self`.
+    pub fn since(&self, before: &Self) -> Self {
+        Self {
+            user_s: self.user_s - before.user_s,
+            kernel_s: self.kernel_s - before.kernel_s,
+            page_faults: self.page_faults.saturating_sub(before.page_faults),
+        }
+    }
+}
+
+/// This process's CPU time and page faults, when available.
+pub fn process_times() -> Option<ProcessTimes> {
+    os::times()
+}
+
 #[cfg(windows)]
 mod os {
     #[repr(C)]
@@ -248,9 +275,16 @@ mod os {
     unsafe extern "system" {
         fn GetCurrentProcess() -> isize;
         fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+        fn GetProcessTimes(
+            process: isize,
+            creation: *mut u64,
+            exit: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
     }
 
-    pub fn peaks() -> (Option<u64>, Option<u64>) {
+    fn counters() -> Option<Counters> {
         let mut counters = Counters {
             cb: size_of::<Counters>() as u32,
             ..Default::default()
@@ -260,13 +294,37 @@ mod os {
         let ok = unsafe {
             K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) != 0
         };
-        if ok {
-            (
-                Some(counters.peak_working_set_size as u64),
-                Some(counters.peak_pagefile_usage as u64),
-            )
-        } else {
-            (None, None)
+        ok.then_some(counters)
+    }
+
+    pub fn times() -> Option<super::ProcessTimes> {
+        let (mut creation, mut exit, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+        // SAFETY: The pseudo-handle is always valid; each FILETIME is a
+        // 64-bit count of 100 ns units, written to an aligned u64.
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            ) != 0
+        };
+        let faults = counters()?.page_fault_count;
+        ok.then_some(super::ProcessTimes {
+            user_s: user as f64 * 1e-7,
+            kernel_s: kernel as f64 * 1e-7,
+            page_faults: u64::from(faults),
+        })
+    }
+
+    pub fn peaks() -> (Option<u64>, Option<u64>) {
+        match counters() {
+            Some(c) => (
+                Some(c.peak_working_set_size as u64),
+                Some(c.peak_pagefile_usage as u64),
+            ),
+            None => (None, None),
         }
     }
 }
@@ -285,6 +343,21 @@ mod os {
             })
         };
         (field("VmHWM:"), field("VmPeak:"))
+    }
+
+    /// `/proc/self/stat`: minflt (10), majflt (12), utime (14) and stime
+    /// (15), in clock ticks of `USER_HZ` (100 on every Linux ABI).
+    pub fn times() -> Option<super::ProcessTimes> {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        // Fields after the command name, which may hold spaces.
+        let rest = &stat[stat.rfind(')')? + 2..];
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let field = |n: usize| f.get(n - 3)?.parse::<u64>().ok();
+        Some(super::ProcessTimes {
+            user_s: field(14)? as f64 / 100.0,
+            kernel_s: field(15)? as f64 / 100.0,
+            page_faults: field(10)? + field(12)?,
+        })
     }
 }
 
@@ -369,6 +442,7 @@ impl Report {
             });
         }
         let (wset, commit) = process_peaks();
+        let times = process_times();
         let opt = |v: Option<u64>| v.map_or("null".to_string(), |v| v.to_string());
         let opt_cell = |v: Option<u64>| {
             v.map_or("null".to_string(), |v| {
@@ -379,12 +453,16 @@ impl Report {
             out,
             "  ],\n  \"memory\": {{\"heap_peak_bytes\": {}, \"heap_peak_bytes_per_cell\": {:.3}, \
              \"process_peak_rss_bytes\": {}, \"process_peak_rss_bytes_per_cell\": {}, \
-             \"process_peak_commit_bytes\": {}}}\n}}\n",
+             \"process_peak_commit_bytes\": {}, \"process_user_s\": {}, \
+             \"process_kernel_s\": {}, \"process_page_faults\": {}}}\n}}\n",
             self.heap_peak,
             per_cell(self.heap_peak),
             opt(wset),
             opt_cell(wset),
-            opt(commit)
+            opt(commit),
+            times.map_or("null".into(), |t| format!("{:.3}", t.user_s)),
+            times.map_or("null".into(), |t| format!("{:.3}", t.kernel_s)),
+            times.map_or("null".into(), |t| t.page_faults.to_string()),
         );
         out
     }

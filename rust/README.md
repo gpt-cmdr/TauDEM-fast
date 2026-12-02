@@ -70,8 +70,13 @@ the tile cache, and requested outputs are written by background tile
 writers. The final area tile can feed both area outputs and Threshold. All stages share one tile grid, one tile
 cache and one budget. The planner divides `--max-memory` between the
 workers' buffers, the tile perimeters and graphs, the writers, a process
-reserve and the cache (at most half the budget), and halves the tile side
-from 2048 until the workers fit. Tiles beyond the cache are compressed in
+reserve and the cache (at most half the budget). It takes the smallest
+tile side of 512, 1024 and 2048 that fits the budget with every thread
+working, at most 8,192 tiles and an eighth of the budget left for the
+cache; budget beyond that enlarges the cache, never the tiles, so a larger
+`--max-memory` is not slower (small tiles keep each worker's data in the CPU
+caches). Under tight budgets it halves the side from 2048 until the workers
+fit. Tiles beyond the cache are compressed in
 RAM and then spilled to `--scratch-dir`. On ELC (1.1 billion cells) the
 fused pipeline takes 72 to 90 s with a 1.5 GiB peak working set at
 `--max-memory 2G` (2.6 GiB at `4G`), against 68 to 96 s and 9.7 GiB in

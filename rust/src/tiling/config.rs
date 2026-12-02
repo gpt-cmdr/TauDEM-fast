@@ -147,14 +147,15 @@ fn budget_from(usable: Option<u64>, available: Option<u64>) -> u64 {
     }
 }
 
-/// The tile side `STREAMING.md` §3.2 recommends: 4096 when the budget is at
-/// least 16 GiB and the raster has at least 5·10⁸ cells, else 2048.
+/// The automatic tile side of the standalone tiled tools, before their
+/// planners shrink it to fit the budget: 2048 for every raster and budget.
+/// Larger budgets never mean larger tiles: a 4096-cell tile's working set
+/// (160 MiB and more per worker) outgrows the CPU caches, and Tickfaw
+/// (4e9 cells) ran 13% slower at `--max-memory 16G` (4096) than at `8G`
+/// (2048). `--tile-size` still selects up to 4096 explicitly.
 pub fn auto_tile_size(cells: u64, budget_bytes: u64) -> usize {
-    if budget_bytes >= 16 << 30 && cells >= 500_000_000 {
-        4096
-    } else {
-        2048
-    }
+    let _ = (cells, budget_bytes);
+    2048
 }
 
 /// Parses a byte count: a number, optionally fractional, with an optional
@@ -240,12 +241,13 @@ mod tests {
         let auto = flags(&[("--max-memory", "4G")]).unwrap();
         let spec = auto.tile_spec(36_000, 31_635, Some((256, 256))).unwrap();
         assert_eq!(spec.tile_size(), (2048, 2048));
+        // A larger budget never enlarges the tiles.
         let big = flags(&[("--max-memory", "16G")]).unwrap();
         assert_eq!(
             big.tile_spec(36_000, 31_635, Some((256, 256)))
                 .unwrap()
                 .tile_size(),
-            (4096, 4096)
+            (2048, 2048)
         );
     }
 

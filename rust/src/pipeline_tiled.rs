@@ -93,6 +93,20 @@ const FLOOR_CACHE_BYTES: u64 = 4 << 20;
 /// The smallest cache the planner accepts before it shrinks tiles.
 const MIN_CACHE_BYTES: u64 = 64 << 20;
 
+/// The tile sides the planner prefers, smallest first ([`plan`]).
+pub const PREFERRED_TILE_SIDES: [usize; 3] = [512, 1024, 2048];
+
+/// The most tiles a preferred side may give. Below 512 cells per side (17k
+/// tiles on ELC) the workers idle on per-tile overheads; 4.4k tiles of 512
+/// on ELC keep them as busy as 1.1k tiles of 1024. A 4e9-cell raster
+/// therefore takes 1024-cell tiles (3.8k tiles).
+pub const MAX_PREFERRED_TILES: usize = 8192;
+
+/// The smallest share of the budget a preferred side leaves the cache, so
+/// that a smaller side's larger perimeter structures never starve it (ELC
+/// at 2G: 512-cell tiles leave 804 MiB and beat 1024 with 1024 MiB).
+pub const PREFERRED_CACHE_SHARE: f64 = 0.125;
+
 /// Tiles per thread the planner aims for, so that no pass ends with most
 /// workers idle behind a few large tiles.
 pub const TILES_PER_WORKER: usize = 8;
@@ -153,14 +167,18 @@ fn writer_bytes(spec: &TileSpec, threads: usize, outputs: usize) -> u64 {
 
 /// Plans a fused run of a `width x height` raster on `threads` threads
 /// within `execution`'s budget, writing `outputs` rasters. An explicit
-/// `--tile-size` is used as given; otherwise the automatic side (2048, or
-/// 4096 for large rasters under large budgets; aligned to the input's
-/// blocks) is halved down to 256 until the workers' buffers take at most
-/// 40% of what the reserve, perimeter structures and writers leave, the
-/// cache keeps at least 64 MiB, and there are at least
-/// [`TILES_PER_WORKER`] tiles per thread (or the side is down to 512). The
-/// cache gets the rest, at most [`CACHE_SHARE`] of the budget. One tile size
-/// serves every stage.
+/// `--tile-size` is used as given. Otherwise the planner takes the smallest
+/// side of [`PREFERRED_TILE_SIDES`] (aligned to the input's blocks) that
+/// gives at most [`MAX_PREFERRED_TILES`] tiles, leaves the cache at least
+/// [`PREFERRED_CACHE_SHARE`] of the budget and fits: every thread a worker, a cache of at least 64 MiB and at least
+/// [`TILES_PER_WORKER`] tiles per thread (or a side of 512). Budget beyond
+/// that goes to the cache, never to larger tiles: a tile's working set
+/// outgrows the CPU caches, and on ELC (1.1e9 cells, 6 threads) every pass
+/// costs more CPU per cell at 2048 than at 1024, and more at 1024 than at
+/// 512 (`docs/rust-port/STREAMING.md` §2.6). When no preferred side
+/// qualifies (tight budgets), the automatic side (2048; aligned) is halved
+/// down to 256 until a plan fits, as before. The cache gets the rest, at
+/// most [`CACHE_SHARE`] of the budget. One tile size serves every stage.
 pub fn plan(
     width: usize,
     height: usize,
@@ -219,30 +237,49 @@ pub fn plan(
             layout(TileSpec::new(width, height, size, size)?)
         }
         None => {
-            let mut target = auto_tile_size(cells, budget).min(MAX_TILE);
-            let mut best: Option<PipelinePlan> = None;
-            loop {
-                let mut spec = TileSpec::aligned(width, height, target, native_block)?;
+            let aligned = |target: usize| -> Result<TileSpec> {
+                let spec = TileSpec::aligned(width, height, target, native_block)?;
                 let (tw, th) = spec.tile_size();
                 // Strips or odd blocks can stretch an aligned tile; keep the
                 // side near the target and within PitRemove's limit.
                 if tw.max(th) > (2 * target).min(MAX_TILE) {
-                    spec = TileSpec::new(width, height, target, target)?;
+                    return TileSpec::new(width, height, target, target);
                 }
-                let candidate = layout(spec);
-                if fits(&candidate) {
-                    break candidate;
+                Ok(spec)
+            };
+            let mut preferred = None;
+            for side in PREFERRED_TILE_SIDES {
+                let candidate = layout(aligned(side)?);
+                if candidate.spec.tile_count() <= MAX_PREFERRED_TILES
+                    && candidate.cache_bytes as f64 >= budget as f64 * PREFERRED_CACHE_SHARE
+                    && fits(&candidate)
+                {
+                    preferred = Some(candidate);
+                    break;
                 }
-                let better = best.as_ref().is_none_or(|b| {
-                    (candidate.workers, candidate.cache_bytes) > (b.workers, b.cache_bytes)
-                });
-                if better {
-                    best = Some(candidate);
+            }
+            match preferred {
+                Some(plan) => plan,
+                None => {
+                    let mut target = auto_tile_size(cells, budget).min(MAX_TILE);
+                    let mut best: Option<PipelinePlan> = None;
+                    loop {
+                        let candidate = layout(aligned(target)?);
+                        if fits(&candidate) {
+                            break candidate;
+                        }
+                        let better = best.as_ref().is_none_or(|b| {
+                            (candidate.workers, candidate.cache_bytes) > (b.workers, b.cache_bytes)
+                        });
+                        if better {
+                            best = Some(candidate);
+                        }
+                        if target <= 256 {
+                            break best.expect("a candidate");
+                        }
+                        target /= 2;
+                    }
                 }
-                if target <= 256 {
-                    break best.expect("a candidate");
-                }
-                target /= 2;
             }
         }
     };
@@ -283,6 +320,8 @@ pub struct PassRecord {
     pub cache: TileStats,
     /// The heap's high-water mark during the pass.
     pub heap_peak: u64,
+    /// The process's CPU time and page faults during the pass.
+    pub process: Option<profile::ProcessTimes>,
 }
 
 /// Counters of a fused run.
@@ -369,6 +408,11 @@ impl PipelineStats {
             count_named(&n("ram_hits"), c.ram_hits);
             count_named(&n("compressed_hits"), c.compressed_hits);
             count_named(&n("spilled_hits"), c.spilled_hits);
+            if let Some(t) = pass.process {
+                count_named(&n("user_us"), (t.user_s * 1e6) as u64);
+                count_named(&n("kernel_us"), (t.kernel_s * 1e6) as u64);
+                count_named(&n("page_faults"), t.page_faults);
+            }
         }
         // PitRemove's emit records its tile counts itself.
         self.d8.record_profile();
@@ -407,9 +451,13 @@ impl<'a> Passes<'a> {
 
     fn run<T>(&mut self, name: &'static str, f: impl FnOnce() -> Result<T>) -> Result<T> {
         let span = profile::span(format!("pipeline.{name}"));
+        let times = profile::process_times();
         let start = Instant::now();
         let value = f()?;
         let seconds = start.elapsed().as_secs_f64();
+        let process = profile::process_times()
+            .zip(times)
+            .map(|(after, before)| after.since(&before));
         // Inside the span the heap peak is the pass's own.
         let heap_peak = profile::heap_peak() as u64;
         drop(span);
@@ -419,6 +467,7 @@ impl<'a> Passes<'a> {
             seconds,
             cache: stats_since(&now, &self.last),
             heap_peak,
+            process,
         });
         self.last = now;
         Ok(value)
