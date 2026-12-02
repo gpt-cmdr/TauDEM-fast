@@ -9,7 +9,7 @@ use crate::{Grid, SCALAR_NODATA, missing, profile};
 #[allow(clippy::approx_constant)]
 pub(crate) const PI: f64 = 3.14159265359;
 pub const ANGLE_NODATA: f32 = -f32::MAX;
-const FLAT: f32 = -1.0;
+pub(crate) const FLAT: f32 = -1.0;
 
 // In TauDEM's facet order, starting with the east-to-northeast facet.
 const CARDINAL: [usize; 8] = [1, 3, 3, 5, 5, 7, 7, 1];
@@ -46,28 +46,11 @@ pub fn dinf_flow(
         let geometry = facets(row);
         for col in 1..grid.width() - 1 {
             let cell = row * grid.width() + col;
-            let z = elevations[cell];
-            if missing(z, nodata)
-                || (1..9).any(|k| missing(elevations[grid.offset(cell, k)], nodata))
-            {
-                continue;
-            }
-            let mut best = 0.0;
-            let mut direction = FLAT;
-            for facet in 0..8 {
-                let b = elevations[grid.offset(cell, CARDINAL[facet])];
-                let c = elevations[grid.offset(cell, DIAGONAL[facet])];
-                if z > b || z > c {
-                    let (s, a) = geometry.slope(facet, [z.into(), b.into(), c.into()]);
-                    if s > best {
-                        best = s;
-                        direction = azimuth(facet, a);
-                    }
-                }
-            }
+            let (direction, value) =
+                steep_cell(grid, elevations.as_slice(), nodata, cell, geometry);
             angle[col] = direction;
             if let Some(slope) = slope.as_deref_mut() {
-                slope[col] = best as f32;
+                slope[col] = value;
             }
         }
     };
@@ -99,13 +82,13 @@ pub fn dinf_flow(
     DinfResult { angle, slope }
 }
 
-struct Facets {
+pub(crate) struct Facets {
     axes: [(f64, f64, f64); 2],
     diagonal: f64,
 }
 
 impl Facets {
-    fn new((dx, dy): (f64, f64)) -> Self {
+    pub(crate) fn new((dx, dy): (f64, f64)) -> Self {
         Self {
             axes: [(dx, dy, dy.atan2(dx)), (dy, dx, dx.atan2(dy))],
             diagonal: (dx * dx + dy * dy).sqrt(),
@@ -136,6 +119,33 @@ impl Facets {
     }
 }
 
+pub(crate) fn steep_cell(
+    grid: Grid,
+    elevations: &[f32],
+    nodata: f32,
+    cell: usize,
+    geometry: &Facets,
+) -> (f32, f32) {
+    let z = elevations[cell];
+    if missing(z, nodata) || (1..9).any(|k| missing(elevations[grid.offset(cell, k)], nodata)) {
+        return (ANGLE_NODATA, SCALAR_NODATA);
+    }
+    let mut best = 0.0;
+    let mut direction = FLAT;
+    for facet in 0..8 {
+        let b = elevations[grid.offset(cell, CARDINAL[facet])];
+        let c = elevations[grid.offset(cell, DIAGONAL[facet])];
+        if z > b || z > c {
+            let (s, a) = geometry.slope(facet, [z.into(), b.into(), c.into()]);
+            if s > best {
+                best = s;
+                direction = azimuth(facet, a);
+            }
+        }
+    }
+    (direction, best as f32)
+}
+
 #[inline]
 fn azimuth(facet: usize, angle: f64) -> f32 {
     let cardinal = facet.div_ceil(2) as f64 * (PI / 2.0);
@@ -143,7 +153,7 @@ fn azimuth(facet: usize, angle: f64) -> f32 {
     (cardinal + sign * angle) as f32
 }
 
-fn crosses(grid: Grid, angle: &[f32], i: usize, k: usize) -> bool {
+pub(crate) fn crosses(grid: Grid, angle: &[f32], i: usize, k: usize) -> bool {
     let (a, ac, b, bc) = match k {
         2 => (1, 4.0, 3, 8.0),
         4 => (3, 6.0, 5, 2.0),
@@ -153,6 +163,21 @@ fn crosses(grid: Grid, angle: &[f32], i: usize, k: usize) -> bool {
     };
     // C++ dontCross compares the stored radians directly to D8 codes.
     angle[grid.offset(i, a)] == ac || angle[grid.offset(i, b)] == bc
+}
+
+pub(crate) fn flat_seeds(grid: Grid, z: &[f32], angle: &[f32], i: usize) -> (u32, u32) {
+    let (mut drain, mut default, mut higher) = (false, false, false);
+    for k in 1..9 {
+        let j = grid.offset(i, k);
+        let delta = z[i] - z[j];
+        higher |= delta < 0.0;
+        if angle[j] != FLAT && !crosses(grid, angle, i, k) {
+            drain |= angle[j] >= 0.0 && delta >= 0.0;
+            default |= delta == 0.0;
+        }
+    }
+    let fall = if drain { 1 } else { 2 * u32::from(default) };
+    (fall, u32::from(higher))
 }
 
 /// Each of the two increment fields is a multi-source BFS. Level-2 fall
@@ -192,26 +217,15 @@ fn resolve_flats<'a>(
         (VecDeque::new(), Vec::new(), VecDeque::new());
     for &i in flats.iter() {
         let cell = i as usize;
-        let z = elevations[cell];
-        let (mut sees_drain, mut sees_default, mut sees_higher) = (false, false, false);
-        for k in 1..9 {
-            let j = grid.offset(cell, k);
-            let delta = z - elevations[j];
-            sees_higher |= delta < 0.0;
-            if angle[j] != FLAT && !crosses(grid, angle, cell, k) {
-                sees_drain |= angle[j] >= 0.0 && delta >= 0.0;
-                sees_default |= delta == 0.0;
-            }
-        }
-        if sees_drain {
-            fall[cell] = 1;
+        let (f, r) = flat_seeds(grid, elevations, angle, cell);
+        fall[cell] = f;
+        rise[cell] = r;
+        if f == 1 {
             drains.push_back(i);
-        } else if sees_default {
-            fall[cell] = 2;
+        } else if f == 2 {
             default_level.push(i);
         }
-        if sees_higher {
-            rise[cell] = 1;
+        if r != 0 {
             higher.push_back(i);
         }
     }
@@ -252,7 +266,7 @@ fn resolve_flats<'a>(
 }
 
 /// Flat SET2. The rise field plays the role of C++ dn (marked iff nonzero).
-fn route_flat(
+pub(crate) fn route_flat(
     grid: Grid,
     i: usize,
     elevations: &[f32],

@@ -10,18 +10,26 @@ const NEWLINE: &str = "\r\n";
 #[cfg(not(windows))]
 const NEWLINE: &str = "\n";
 
-// The Windows TauDEM 5.3.7 build uses the legacy Microsoft CRT, which
-// rounds exact decimal ties away from zero. C printf on Linux rounds to
-// even, as does Rust. Keep the underlying f32/f64 values untouched.
-struct Fixed(f64);
+/// Decimal formatting for StreamNet's C printf and GDAL output.
+#[derive(Clone, Copy)]
+pub enum DecimalTies {
+    /// Match the Windows TauDEM 5.3.7 CRT, or ties-to-even on other hosts.
+    HostLegacy,
+    /// Match production TauDEM 5.5.0 on Linux and modern C runtimes.
+    Even,
+}
+
+struct Fixed(f64, DecimalTies);
 
 impl fmt::Display for Fixed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = self.0;
         let precision = f.precision().unwrap_or(6);
         let width = f.width().unwrap_or(0);
-        #[cfg(windows)]
-        if let Some(rounded) = round_decimal_tie(value, precision) {
+        if cfg!(windows)
+            && matches!(self.1, DecimalTies::HostLegacy)
+            && let Some(rounded) = round_decimal_tie(value, precision)
+        {
             let scale = 10u128.pow(precision as u32);
             let whole = rounded / scale;
             let fraction = rounded % scale;
@@ -36,7 +44,6 @@ impl fmt::Display for Fixed {
     }
 }
 
-#[cfg(windows)]
 fn round_decimal_tie(value: f64, precision: usize) -> Option<u128> {
     let bits = value.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i32;
@@ -57,9 +64,18 @@ fn round_decimal_tie(value: f64, precision: usize) -> Option<u128> {
 /// Writes TauDEM's tab-delimited, zero-based inclusive geometry offsets and
 /// six-decimal coordinates using the platform's C text-mode line endings.
 pub fn write_tree_and_coords(
+    tree: impl Write,
+    coords: impl Write,
+    links: &[StreamLink],
+) -> io::Result<()> {
+    write_tree_and_coords_with_ties(tree, coords, links, DecimalTies::HostLegacy)
+}
+
+pub fn write_tree_and_coords_with_ties(
     mut tree: impl Write,
     mut coords: impl Write,
     links: &[StreamLink],
+    ties: DecimalTies,
 ) -> io::Result<()> {
     let mut start = 0;
     for link in links {
@@ -74,11 +90,11 @@ pub fn write_tree_and_coords(
             write!(
                 coords,
                 "\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}{NEWLINE}",
-                Fixed(p.x),
-                Fixed(p.y),
-                Fixed(p.distance_to_outlet.into()),
-                Fixed(p.elevation.into()),
-                Fixed(p.contributing_area.into())
+                Fixed(p.x, ties),
+                Fixed(p.y, ties),
+                Fixed(p.distance_to_outlet.into(), ties),
+                Fixed(p.elevation.into(), ties),
+                Fixed(p.contributing_area.into(), ties)
             )?;
         }
         start = end + 1;
@@ -140,6 +156,15 @@ fn shp_size_error() -> io::Error {
 /// Writes a 2D PolyLine shapefile and its index, attribute, and projection
 /// sidecars. Pass the source CRS as WKT1 when available.
 pub fn write_shapefile(path: &Path, links: &[StreamLink], wkt1: Option<&str>) -> io::Result<()> {
+    write_shapefile_with_ties(path, links, wkt1, DecimalTies::HostLegacy)
+}
+
+pub fn write_shapefile_with_ties(
+    path: &Path,
+    links: &[StreamLink],
+    wkt1: Option<&str>,
+    ties: DecimalTies,
+) -> io::Result<()> {
     if !path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("shp"))
@@ -192,6 +217,7 @@ pub fn write_shapefile(path: &Path, links: &[StreamLink], wkt1: Option<&str>) ->
     write_dbf(
         BufWriter::new(File::create(path.with_extension("dbf"))?),
         links,
+        ties,
     )?;
     if let Some(wkt) = wkt1 {
         std::fs::write(path.with_extension("prj"), wkt)?;
@@ -242,7 +268,7 @@ fn field_values(link: &StreamLink) -> [f64; FIELDS.len()] {
     ]
 }
 
-fn write_dbf(mut dbf: impl Write, links: &[StreamLink]) -> io::Result<()> {
+fn write_dbf(mut dbf: impl Write, links: &[StreamLink], ties: DecimalTies) -> io::Result<()> {
     let mut fields = FIELDS;
     // OGR grows integer columns if an ID or magnitude exceeds the initial width.
     for link in links {
@@ -281,7 +307,7 @@ fn write_dbf(mut dbf: impl Write, links: &[StreamLink]) -> io::Result<()> {
         for ((_, width, precision), value) in fields.into_iter().zip(field_values(link)) {
             let (width, precision) = (width as usize, precision as usize);
             let start = row.len();
-            write!(row, "{:>width$.precision$}", Fixed(value)).unwrap();
+            write!(row, "{:>width$.precision$}", Fixed(value, ties)).unwrap();
             // Shapelib keeps the leading bytes when a fixed-width real field
             // overflows. Integer fields have already been expanded above.
             row.truncate(start + width);

@@ -9,6 +9,7 @@ mod sha256;
 mod streamnet_cli;
 mod threshold_tiled;
 mod tiled_aread8;
+mod tiled_dinf;
 mod tiled_pipeline;
 
 use std::{
@@ -51,6 +52,7 @@ taudem-rs pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 ARE
                          [--cog-dir DIR [--cell-area-sqft SQFT]]
 taudem-rs pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
                          [-sca AREA] [-4] [-depmask MASK] [-nc | --sca-nc UNCHECKED]
+                         (in-memory only)
 Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
 
@@ -588,6 +590,8 @@ fn run(args: Vec<String>) -> Result<()> {
         timings.add("AreaD8", outcome.compute);
         timings.write = outcome.write;
         report_tiled(&outcome, &execution);
+    } else if tiled && matches!(command, "dinfflowdir" | "areadinf") {
+        cells = tiled_dinf::run(command, &options, &execution, &mut timings)?;
     } else if tiled {
         let reading = profile::span("read");
         let mut raster = Raster::open(options["-z"])?;
@@ -871,9 +875,9 @@ fn wants_tiled(
         return Ok(false);
     }
     let exact = options.contains_key("--exact-area");
-    let dinf = options.contains_key("--dinf") || matches!(command, "dinfflowdir" | "areadinf");
+    let dinf = options.contains_key("--dinf");
     match execution.mode {
-        ExecutionMode::Tiled if dinf => Err("D-infinity requires in-memory execution".into()),
+        ExecutionMode::Tiled if dinf => Err("pipeline --dinf requires in-memory execution".into()),
         ExecutionMode::Tiled => Ok(true),
         ExecutionMode::InMemory if exact => {
             Err("--exact-area requires tiled execution (--mode tiled or auto)".into())
@@ -906,7 +910,7 @@ fn wants_tiled(
             let tiled = cells > u64::from(u32::MAX) || estimate > budget;
             if tiled && dinf {
                 return Err(format!(
-                    "D-infinity exceeds the in-memory cell limit or memory budget (estimated {:.0} MiB, budget {:.0} MiB); tiled D-infinity is unavailable",
+                    "pipeline --dinf exceeds the in-memory cell limit or memory budget (estimated {:.0} MiB, budget {:.0} MiB); use tiled delineate or the standalone D-infinity commands",
                     estimate as f64 / (1u64 << 20) as f64,
                     budget as f64 / (1u64 << 20) as f64,
                 ).into());

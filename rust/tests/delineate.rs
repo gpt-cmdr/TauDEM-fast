@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `taudem-rs delineate`: its products are the same bytes in memory and
 //! tiled (several tile sizes, checked and `-nc`), equal the separate
-//! commands' native rasters, and D-infinity is refused until WP-D6.
+//! commands' native rasters.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -311,7 +311,7 @@ fn tiled_products_equal_in_memory_and_separate_commands() {
 }
 
 #[test]
-fn stream_area_converts_like_fim_commander_and_dinfinity_is_refused() {
+fn stream_area_converts_like_fim_commander() {
     let dir = directory("delineate_threshold");
     let dem = write_dem(&dir);
     let dem = dem.to_str().unwrap();
@@ -347,22 +347,6 @@ fn stream_area_converts_like_fim_commander_and_dinfinity_is_refused() {
     );
     assert_eq!(receipt["parameters"]["emulate_ranks"], 8);
 
-    let refused = run(
-        &dir,
-        &[
-            "delineate",
-            "-z",
-            dem,
-            "--out",
-            "dinf",
-            "--thresh",
-            "100",
-            "--flow-direction-method",
-            "dinfinity",
-        ],
-    );
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("UPSTREAM_CAPABILITY_MISSING"));
     let both = run(
         &dir,
         &[
@@ -378,4 +362,144 @@ fn stream_area_converts_like_fim_commander_and_dinfinity_is_refused() {
         ],
     );
     assert!(!both.status.success());
+}
+
+#[test]
+fn dinfinity_tiled_matches_in_memory_and_keeps_d8_network() {
+    let dir = directory("delineate_dinfinity");
+    write_dem(&dir);
+    let common = [
+        "delineate",
+        "-z",
+        "dem.tif",
+        "--thresh",
+        "300",
+        "--no-edge-check",
+        "--flow-direction-method",
+        "dinfinity",
+    ];
+    for (mode, tile) in [("in-memory", "100"), ("tiled", "64"), ("tiled", "100")] {
+        let out = format!("{mode}-{tile}");
+        let native = format!("{out}-native");
+        let mut args = common.to_vec();
+        args.extend([
+            "--mode",
+            mode,
+            "--tile-size",
+            tile,
+            "--max-memory",
+            "256M",
+            "--out",
+            &out,
+            "--write-native-rasters",
+            &native,
+        ]);
+        ok(&dir, &args);
+        if mode == "tiled" {
+            for name in PRODUCTS {
+                assert_eq!(
+                    std::fs::read(dir.join("in-memory-100").join(name)).unwrap(),
+                    std::fs::read(dir.join(&out).join(name)).unwrap(),
+                    "{out}/{name}"
+                );
+            }
+            for name in [
+                "dinf.tif",
+                "dinf_slope.tif",
+                "dinf_area.tif",
+                "dinf_area_checked.tif",
+            ] {
+                same_float_bits(
+                    &dir.join("in-memory-100-native").join(name),
+                    &dir.join(&native).join(name),
+                );
+            }
+        }
+    }
+    ok(
+        &dir,
+        &[
+            "delineate",
+            "-z",
+            "dem.tif",
+            "--thresh",
+            "300",
+            "--no-edge-check",
+            "--out",
+            "d8",
+            "--write-native-rasters",
+            "d8-native",
+            "--mode",
+            "in-memory",
+        ],
+    );
+    same_raster::<i32>(
+        &dir.join("d8-native/catchment_labels.tif"),
+        &dir.join("in-memory-100-native/catchment_labels.tif"),
+    );
+    for name in ["stream_tree.dat", "streams.shp"] {
+        assert_eq!(
+            std::fs::read(dir.join("d8-native").join(name)).unwrap(),
+            std::fs::read(dir.join("in-memory-100-native").join(name)).unwrap(),
+        );
+    }
+
+    let filled = "in-memory-100-native/filled_dem.tif";
+    ok(
+        &dir,
+        &[
+            "dinfflowdir",
+            "-fel",
+            filled,
+            "-ang",
+            "angle.tif",
+            "-slp",
+            "slope.tif",
+            "--mode",
+            "tiled",
+            "--tile-size",
+            "100",
+            "--max-memory",
+            "256M",
+        ],
+    );
+    same_float_bits(
+        &dir.join("angle.tif"),
+        &dir.join("in-memory-100-native/dinf.tif"),
+    );
+    same_float_bits(
+        &dir.join("slope.tif"),
+        &dir.join("in-memory-100-native/dinf_slope.tif"),
+    );
+
+    for mode in ["in-memory", "tiled"] {
+        let checked = format!("{mode}-weighted.tif");
+        let unchecked = format!("{mode}-weighted-nc.tif");
+        ok(
+            &dir,
+            &[
+                "areadinf",
+                "-ang",
+                "angle.tif",
+                "-wg",
+                filled,
+                "-sca",
+                &checked,
+                "--sca-nc",
+                &unchecked,
+                "--mode",
+                mode,
+                "--tile-size",
+                "64",
+                "--max-memory",
+                "256M",
+            ],
+        );
+    }
+    for suffix in ["-weighted.tif", "-weighted-nc.tif"] {
+        same_float_bits(
+            &dir.join(format!("in-memory{suffix}")),
+            &dir.join(format!("tiled{suffix}")),
+        );
+    }
 }

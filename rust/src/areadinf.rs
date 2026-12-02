@@ -34,6 +34,11 @@ pub struct DualDinfArea {
 }
 
 impl DualDinfArea {
+    /// Whether this cell is missing from the edge-checked result.
+    pub fn checked_missing(&self, cell: usize) -> bool {
+        self.unchecked[cell] == SCALAR_NODATA || self.state[cell] & EDGE != 0
+    }
+
     /// Masks the same accumulated values using the propagated edge flags.
     pub fn into_checked(mut self) -> Vec<f32> {
         self.unchecked
@@ -60,13 +65,13 @@ pub fn area_dinf_dual(
     accumulate(grid, angles, nodata, spacing, weights, true)
 }
 
-struct Fractions {
-    width: f64,
+pub(crate) struct Fractions {
+    pub(crate) width: f64,
     azimuths: [f64; 10],
 }
 
 impl Fractions {
-    fn new((dx, dy): (f64, f64)) -> Self {
+    pub(crate) fn new((dx, dy): (f64, f64)) -> Self {
         let diagonal = dy.atan2(dx);
         Self {
             width: dx,
@@ -87,7 +92,7 @@ impl Fractions {
 
     /// The lower wrap to east is rounded to float32 before the interpolation.
     #[inline]
-    fn proportion(&self, angle: f32, k: usize) -> f64 {
+    pub(crate) fn proportion(&self, angle: f32, k: usize) -> f64 {
         let mut a = f64::from(angle);
         if k == 1 && a > PI {
             a = f64::from((a - 2.0 * PI) as f32);
@@ -104,7 +109,7 @@ impl Fractions {
         if p < 1.0e-5 { 0.0 } else { p }
     }
 
-    fn directions(&self, angle: f32) -> u8 {
+    pub(crate) fn directions(&self, angle: f32) -> u8 {
         let a = f64::from(angle);
         // Only the rays bracketing the angle can receive flow. Check east
         // again after wrapping, even for angles rounded just above 2π.

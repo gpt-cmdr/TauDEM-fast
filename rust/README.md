@@ -253,10 +253,15 @@ and passes arrays between the stages, and writes into `--out` what
   value), counts (stream cells, links, catchments), the outputs' sizes, each
   stage's seconds and heap high-water mark (writes that overlap later
   stages are marked `background`) and the process's peak working set.
-* `--flow-direction-method dinfinity` fails with
-  `UPSTREAM_CAPABILITY_MISSING` until the D-infinity port (WP-D6) lands; it
-  will replace only the `flow_direction` and `flow_accumulation_sqmi` COGs,
-  since D8 still defines the streams and catchments.
+* `--flow-direction-method dinfinity` uses TauDEM 5.5.0's double-precision
+  facets to map the flow angle in radians and the specific catchment area
+  in square miles. Edge contamination, catchment edge flags, and QA use the
+  checked D-infinity area in both edge modes. Threshold, StreamNet and
+  catchment labels use D8. Native output adds `dinf.tif`, `dinf_slope.tif`,
+  `dinf_area.tif`, and `dinf_area_checked.tif`. The primary area follows
+  `--no-edge-check`, while `dinf_area_checked.tif` always uses edge checking.
+  This option works with `--mode in-memory` and `--mode tiled`. The
+  standalone `dinfflowdir` and `areadinf` commands also support tiled mode.
 
 In memory, the stages run in order and each whole grid is dropped after its
 last consumer. The products are written one after another on a background

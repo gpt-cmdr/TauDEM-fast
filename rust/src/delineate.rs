@@ -35,12 +35,15 @@ use taudem_rs::cog::{self, CogFile, CogProduct};
 use taudem_rs::polygonize::{self, BACKGROUND, LabelRows};
 use taudem_rs::profile;
 use taudem_rs::streamnet::{
-    StreamGeometry, StreamOptions, StreamSample, WATERSHED_NODATA, stream_cells, streamnet,
-    write_shapefile, write_tree_and_coords,
+    DecimalTies, StreamGeometry, StreamOptions, StreamSample, WATERSHED_NODATA, stream_cells,
+    streamnet, write_shapefile_with_ties, write_tree_and_coords_with_ties,
 };
 use taudem_rs::threshold::{STREAM_NODATA, threshold};
 use taudem_rs::tiling::{ExecutionMode, ExecutionOptions, TileElement, decode_tile, encode_tile};
-use taudem_rs::{FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8_dual, d8_steep, pit_remove};
+use taudem_rs::{
+    ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8_dual, area_dinf_dual, d8_steep,
+    dinf_flow, pit_remove,
+};
 use terrio::RasterDataset;
 
 use crate::io::{Product, Raster, Result, write};
@@ -66,13 +69,16 @@ converts square miles to a cell count as fim-commander does
 digits and read as Float32 like TauDEM's Threshold); --thresh gives the
 count directly. --emulate-ranks (default 8, fim-commander's mpi_ranks)
 reproduces StreamNet's link numbering for that many MPI ranks.
---no-edge-check accumulates, thresholds and maps unchecked area (AreaD8
--nc); edge flags and QA still use the checked area.
+--no-edge-check accumulates, thresholds and maps unchecked area;
+edge flags and QA still use the checked area.
+--flow-direction-method dinfinity maps D-infinity angles and area and uses
+its checked area for edge flags. Streams and catchment labels use D8.
 --write-native-rasters DIR also writes the files the C++ chain leaves:
 filled_dem.tif, d8.tif, d8_slope.tif, d8_area_cells.tif,
 d8_area_checked.tif, stream_mask.tif, original_strahler_order.tif,
 catchment_labels.tif, streams.shp, stream_tree.dat and
-stream_coordinates.dat. When it is DIR itself, the filled_dem COG keeps the
+stream_coordinates.dat, plus dinf.tif, dinf_slope.tif, dinf_area.tif and
+dinf_area_checked.tif in D-infinity mode. When it is DIR itself, the filled_dem COG keeps the
 name, as in fim-commander's output folder. --receipt-json records versions,
 the source revision, input SHA-256 hashes, parameters, per-stage timings and
 peak memory.";
@@ -87,6 +93,38 @@ const FEL_BAND_ROWS: usize = 64;
 pub enum FlowMethod {
     D8,
     Dinfinity,
+}
+
+pub(crate) const DINF_NATIVES: [&str; 4] = [
+    "dinf.tif",
+    "dinf_slope.tif",
+    "dinf_area.tif",
+    "dinf_area_checked.tif",
+];
+
+#[derive(Clone, Copy)]
+pub(crate) struct DinfUnits {
+    feet_per_unit: f64,
+    contour_width_per_sqmi: f64,
+}
+
+impl DinfUnits {
+    pub(crate) fn accumulation(self, area: f32) -> f32 {
+        if area == SCALAR_NODATA {
+            cog::COG_NODATA
+        } else {
+            // NumPy masked-array multiplication promotes both products to Float64.
+            ((f64::from(area) * self.feet_per_unit) * self.contour_width_per_sqmi) as f32
+        }
+    }
+}
+
+pub(crate) fn angle_value(angle: f32) -> f32 {
+    if angle == ANGLE_NODATA {
+        cog::COG_NODATA
+    } else {
+        angle
+    }
 }
 
 impl FlowMethod {
@@ -466,6 +504,7 @@ pub struct Context<'a> {
     pub header: RasterDataset,
     pub spacing: Vec<(f64, f64)>,
     pub sqmi_per_cell: f64,
+    pub dinf_units: Option<DinfUnits>,
     pub stages: Stages,
     pub counts: Vec<(&'static str, Value)>,
 }
@@ -474,16 +513,6 @@ pub fn run(args: &[String]) -> Result<()> {
     let request = Request::parse(args)?;
     profile::start();
     let total = Instant::now();
-    if request.method == FlowMethod::Dinfinity {
-        // WP-D6 (DinfFlowDir and dual AreaDinf) plugs in here: the D8 grids
-        // still define streams and catchments; D-infinity only replaces the
-        // flow_direction and flow_accumulation_sqmi COGs and the edge flags.
-        return Err(
-            "UPSTREAM_CAPABILITY_MISSING: --flow-direction-method dinfinity requires \
-                    taudem-rs D-infinity (WP-D6), which this build does not include"
-                .into(),
-        );
-    }
     let hashing = request.receipt.as_ref().map(|_| {
         let inputs: Vec<(&'static str, String)> = [
             ("dem", Some(request.dem.clone())),
@@ -501,10 +530,21 @@ pub fn run(args: &[String]) -> Result<()> {
     let dem = Raster::open(&request.dem)?;
     let info = grid_info(&dem)?;
     let cutoff = request.threshold.resolve(&dem.header)?;
-    let sqmi_per_cell = cog::sqmi_per_cell(
-        cog::cell_area_sqft(dem.header.geo_transform(), &dem.header.crs())
-            .map_err(|e| e.to_string())?,
-    );
+    let crs = dem.header.crs();
+    let cell_area_sqft =
+        cog::cell_area_sqft(dem.header.geo_transform(), &crs).map_err(|e| e.to_string())?;
+    let sqmi_per_cell = cog::sqmi_per_cell(cell_area_sqft);
+    let dinf_units = if request.method == FlowMethod::Dinfinity {
+        let wkt = crs.to_wkt().or_else(|| crs.wkt.clone()).unwrap_or_default();
+        let metres =
+            cog::linear_unit_metres(&wkt).ok_or("projected CRS with a linear unit required")?;
+        Some(DinfUnits {
+            feet_per_unit: metres / 0.3048,
+            contour_width_per_sqmi: cell_area_sqft.sqrt() / cog::SQFT_PER_SQMI,
+        })
+    } else {
+        None
+    };
     let qa = qa_masks(request.parent.as_deref(), request.subject.as_deref(), &info)?;
     std::fs::create_dir_all(&request.out)
         .map_err(|e| format!("creating {}: {e}", request.out.display()))?;
@@ -513,7 +553,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let (width, height) = dem.dimensions();
     let cells = width as u64 * height as u64;
-    let tiled = wants_tiled(&request.execution, width, cells)?;
+    let tiled = wants_tiled(&request.execution, width, cells, request.method)?;
     println!(
         "Threshold: {} cells ({}), {} emulated ranks, edge check {}",
         cutoff.value,
@@ -527,6 +567,7 @@ pub fn run(args: &[String]) -> Result<()> {
         header: dem.header.clone(),
         spacing: dem.spacing()?,
         sqmi_per_cell,
+        dinf_units,
         stages,
         counts: Vec::new(),
     };
@@ -575,10 +616,19 @@ pub fn run(args: &[String]) -> Result<()> {
 pub const IN_MEMORY_BYTES_PER_CELL: f64 = 12.0;
 const IN_MEMORY_BASELINE: u64 = 64 << 20;
 
-fn wants_tiled(execution: &ExecutionOptions, width: usize, cells: u64) -> Result<bool> {
+fn wants_tiled(
+    execution: &ExecutionOptions,
+    width: usize,
+    cells: u64,
+    method: FlowMethod,
+) -> Result<bool> {
     // Two COG writers' row buffers overlap the grids at the peak.
+    let bytes_per_cell = match method {
+        FlowMethod::D8 => IN_MEMORY_BYTES_PER_CELL,
+        FlowMethod::Dinfinity => 40.0,
+    };
     let estimate = IN_MEMORY_BASELINE
-        + (cells as f64 * IN_MEMORY_BYTES_PER_CELL) as u64
+        + (cells as f64 * bytes_per_cell) as u64
         + 2 * cog::streaming_bytes(width);
     let tiled = match execution.mode {
         ExecutionMode::Tiled => true,
@@ -735,6 +785,13 @@ fn in_memory(
     pit_remove(grid, &mut z, nodata, false, None);
     context.stages.end(stage);
 
+    let dinf_edge = if let Some(units) = context.dinf_units {
+        Some(dinf_products(context, header, grid, &z, units)?)
+    } else {
+        None
+    };
+    let maps_d8 = dinf_edge.is_none();
+
     // The filled grid's products, while D8's steep pass runs; flat routing
     // then reuses the grid as scratch.
     let (valid, packed, steep) = std::thread::scope(|scope| -> Result<_> {
@@ -790,22 +847,19 @@ fn in_memory(
     context.stages.end(stage);
 
     // The direction products, while AreaD8 accumulates once for both areas.
-    let (area, checked_nodata, edge) = std::thread::scope(|scope| -> Result<_> {
+    let (area, checked_nodata) = std::thread::scope(|scope| -> Result<_> {
         let direction = &direction;
         let running = spawn(
             scope,
             [
                 native_job(request, header, "d8.tif", Product::Direction(direction)),
-                Some(cog_job(
-                    request,
-                    header,
-                    CogProduct::FlowDirection,
-                    |cells, slab| {
+                maps_d8.then(|| {
+                    cog_job(request, header, CogProduct::FlowDirection, |cells, slab| {
                         for (out, &code) in slab.iter_mut().zip(&direction[cells]) {
                             *out = cog::direction_value(code);
                         }
-                    },
-                )),
+                    })
+                }),
             ],
         );
         let stage = context.stages.begin("aread8");
@@ -818,11 +872,12 @@ fn in_memory(
         } else {
             dual.unchecked
         };
-        let edge = bits(cells, |i| bit(&valid, i) && bit(&checked_nodata, i));
         context.stages.end(stage);
         context.join(running)?;
-        Ok((area, checked_nodata, edge))
+        Ok((area, checked_nodata))
     })?;
+    let edge =
+        dinf_edge.unwrap_or_else(|| bits(cells, |i| bit(&valid, i) && bit(&checked_nodata, i)));
 
     // Threshold and StreamNet's samples; then the area products are written
     // while StreamNet and the polygonizer run.
@@ -887,33 +942,37 @@ fn in_memory(
         let running = spawn(
             scope,
             [
-                Some(cog_job(
-                    request,
-                    header,
-                    CogProduct::FlowAccumulationSqmi,
-                    move |cells, slab| {
-                        for (out, &a) in slab.iter_mut().zip(&area[cells]) {
-                            *out = cog::accumulation_value(a, factor);
-                        }
-                    },
-                )),
-                Some(cog_job(
-                    request,
-                    header,
-                    CogProduct::EdgeContamination,
-                    move |cells, slab| {
-                        for (out, cell) in slab.iter_mut().zip(cells) {
-                            *out = cog::edge_value(
-                                bit(valid, cell),
-                                if bit(checked_nodata, cell) {
-                                    SCALAR_NODATA
-                                } else {
-                                    0.0
-                                },
-                            );
-                        }
-                    },
-                )),
+                maps_d8.then(|| {
+                    cog_job(
+                        request,
+                        header,
+                        CogProduct::FlowAccumulationSqmi,
+                        move |cells, slab| {
+                            for (out, &a) in slab.iter_mut().zip(&area[cells]) {
+                                *out = cog::accumulation_value(a, factor);
+                            }
+                        },
+                    )
+                }),
+                maps_d8.then(|| {
+                    cog_job(
+                        request,
+                        header,
+                        CogProduct::EdgeContamination,
+                        move |cells, slab| {
+                            for (out, cell) in slab.iter_mut().zip(cells) {
+                                *out = cog::edge_value(
+                                    bit(valid, cell),
+                                    if bit(checked_nodata, cell) {
+                                        SCALAR_NODATA
+                                    } else {
+                                        0.0
+                                    },
+                                );
+                            }
+                        },
+                    )
+                }),
                 native_job(
                     request,
                     header,
@@ -952,6 +1011,119 @@ fn in_memory(
         std::fs::copy(&from, &to).map_err(|e| format!("writing {to}: {e}"))?;
     }
     Ok(summary)
+}
+
+fn dinf_products(
+    context: &mut Context<'_>,
+    header: &RasterDataset,
+    grid: Grid,
+    filled: &[f32],
+    units: DinfUnits,
+) -> Result<Vec<u64>> {
+    let request = context.request;
+    let stage = context.stages.begin("dinfflowdir");
+    let flow = dinf_flow(
+        grid,
+        filled.to_vec(),
+        FEL_NODATA,
+        &context.spacing,
+        request.natives.is_some(),
+    );
+    context.stages.end(stage);
+    let stage = context.stages.begin("areadinf");
+    let area = area_dinf_dual(grid, &flow.angle, ANGLE_NODATA, &context.spacing, None);
+    let edge = bits(grid.cells(), |i| {
+        filled[i] != FEL_NODATA && area.checked_missing(i)
+    });
+    context.stages.end(stage);
+
+    let primary = |i| {
+        if request.edge_check && area.checked_missing(i) {
+            SCALAR_NODATA
+        } else {
+            area.unchecked[i]
+        }
+    };
+    let rows = |row: usize, out: &mut [f32], checked: bool| {
+        let start = row * grid.width();
+        for (i, value) in (start..).zip(out) {
+            *value = if checked && area.checked_missing(i) {
+                SCALAR_NODATA
+            } else {
+                area.unchecked[i]
+            };
+        }
+    };
+    let primary_rows = |row, out: &mut [f32]| rows(row, out, request.edge_check);
+    let checked_rows = |row, out: &mut [f32]| rows(row, out, true);
+    std::thread::scope(|scope| {
+        let running = spawn(
+            scope,
+            [
+                native_job(
+                    request,
+                    header,
+                    DINF_NATIVES[0],
+                    Product::Float(&flow.angle, ANGLE_NODATA),
+                ),
+                flow.slope.as_ref().and_then(|slope| {
+                    native_job(
+                        request,
+                        header,
+                        DINF_NATIVES[1],
+                        Product::Float(slope, SCALAR_NODATA),
+                    )
+                }),
+                native_job(
+                    request,
+                    header,
+                    DINF_NATIVES[2],
+                    Product::FloatRows(&primary_rows, SCALAR_NODATA),
+                ),
+                native_job(
+                    request,
+                    header,
+                    DINF_NATIVES[3],
+                    Product::FloatRows(&checked_rows, SCALAR_NODATA),
+                ),
+                Some(cog_job(
+                    request,
+                    header,
+                    CogProduct::FlowDirection,
+                    |cells, slab| {
+                        for (out, &angle) in slab.iter_mut().zip(&flow.angle[cells]) {
+                            *out = angle_value(angle);
+                        }
+                    },
+                )),
+                Some(cog_job(
+                    request,
+                    header,
+                    CogProduct::FlowAccumulationSqmi,
+                    |cells, slab| {
+                        for (out, i) in slab.iter_mut().zip(cells) {
+                            *out = units.accumulation(primary(i));
+                        }
+                    },
+                )),
+                Some(cog_job(
+                    request,
+                    header,
+                    CogProduct::EdgeContamination,
+                    |cells, slab| {
+                        for (out, i) in slab.iter_mut().zip(cells) {
+                            *out = cog::edge_value(
+                                filled[i] != FEL_NODATA,
+                                if bit(&edge, i) { SCALAR_NODATA } else { 0.0 },
+                            );
+                        }
+                    },
+                )),
+            ],
+        );
+        context.join(running)
+    })?;
+    Ok(edge)
 }
 
 /// Labels for the polygonizer from the in-memory watershed grid, with the
@@ -1162,16 +1334,21 @@ pub(crate) fn write_streams(
         }
     };
     let wkt = context.header.crs().to_wkt1_strict();
-    write_shapefile(&net, links, wkt.as_deref())
+    let ties = match request.method {
+        FlowMethod::D8 => DecimalTies::HostLegacy,
+        FlowMethod::Dinfinity => DecimalTies::Even,
+    };
+    write_shapefile_with_ties(&net, links, wkt.as_deref(), ties)
         .map_err(|e| format!("writing {}: {e}", net.display()))?;
     if let (Some(tree), Some(coords)) = (
         request.native("stream_tree.dat"),
         request.native("stream_coordinates.dat"),
     ) {
-        write_tree_and_coords(
+        write_tree_and_coords_with_ties(
             std::io::BufWriter::new(std::fs::File::create(&tree)?),
             std::io::BufWriter::new(std::fs::File::create(&coords)?),
             links,
+            ties,
         )?;
     }
     let streams = read_streams(&net.to_string_lossy(), info)?;
@@ -1242,6 +1419,11 @@ fn receipt(
             "stream_coordinates.dat",
         ] {
             natives.insert(name.into(), file_entry(&dir.join(name)));
+        }
+        if request.method == FlowMethod::Dinfinity {
+            for name in DINF_NATIVES {
+                natives.insert(name.into(), file_entry(&dir.join(name)));
+            }
         }
     }
     let (process_peak, process_commit) = profile::process_peaks();

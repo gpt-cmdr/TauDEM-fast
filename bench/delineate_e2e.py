@@ -68,6 +68,7 @@ NATIVE_RASTERS = (
     "catchment_labels.tif",
 )
 NATIVE_TEXT = ("stream_tree.dat", "stream_coordinates.dat")
+DINF_RASTERS = ("dinf.tif", "dinf_slope.tif", "dinf_area.tif", "dinf_area_checked.tif")
 STRIP = 1024
 
 
@@ -96,7 +97,7 @@ def legacy_commands(delineate, args, dem: Path, out: Path) -> list[list[str]]:
             "edge_contamination_check": not args.no_edge_check,
             "stream_area_sqmi": args.stream_area_sqmi,
             "mpi_ranks": args.ranks,
-            "flow_direction_method": "d8",
+            "flow_direction_method": args.flow_direction_method,
         }
     )
     planned = delineate.build_taudem_commands(
@@ -107,7 +108,8 @@ def legacy_commands(delineate, args, dem: Path, out: Path) -> list[list[str]]:
         assert argv[:3] == ("mpiexec", "-n", str(args.ranks)), argv
         tool, rest = argv[3], list(argv[4:])
         if args.legacy == "cpp":
-            commands.append([mpiexec(), "-n", str(args.ranks), str(Path(args.cpp_dir) / f"{tool}.exe"), *rest])
+            executable = f"{tool}.exe" if os.name == "nt" else tool
+            commands.append([mpiexec(), "-n", str(args.ranks), str(Path(args.cpp_dir).resolve() / executable), *rest])
         else:
             extra = ["--emulate-ranks", str(args.ranks)] if tool == "streamnet" else []
             commands.append([args.rs, tool, *rest, *extra, "--mode", "in-memory"])
@@ -134,7 +136,7 @@ def run_legacy(delineate, args, dem: Path, root: Path, parent, subject) -> dict:
     natives.mkdir()
     shutil.copy(out / "filled_dem.tif", natives / "filled_dem.tif")
     start = time.perf_counter()
-    outputs = delineate.read_taudem_outputs(out, flow_direction_method="d8")
+    outputs = delineate.read_taudem_outputs(out, flow_direction_method=args.flow_direction_method)
     timings["read_taudem_outputs"] = time.perf_counter() - start
     start = time.perf_counter()
     delineate.write_delineation_artifacts(
@@ -158,6 +160,7 @@ def run_rust(args, dem: Path, root: Path, parent: Path | None, subject: Path | N
     argv = [
         args.rs, "delineate", "-z", str(dem), "--out", str(out),
         "--stream-area-sqmi", repr(args.stream_area_sqmi), "--emulate-ranks", str(args.ranks),
+        "--flow-direction-method", args.flow_direction_method,
         "--write-native-rasters", str(natives), "--receipt-json", str(receipt),
     ]
     if args.no_edge_check:
@@ -216,9 +219,9 @@ def compare_raster(a: Path, b: Path, notes: list[str]) -> list[str]:
     return problems
 
 
-def compare_natives(legacy: Path, legacy_native: Path, rust_native: Path, notes: list[str]) -> tuple[list[str], dict]:
+def compare_natives(legacy: Path, legacy_native: Path, rust_native: Path, notes: list[str], method: str) -> tuple[list[str], dict]:
     problems, status = [], {}
-    for name in NATIVE_RASTERS:
+    for name in NATIVE_RASTERS + (DINF_RASTERS if method == "dinfinity" else ()):
         a = (legacy_native if name == "filled_dem.tif" else legacy) / name
         before = len(notes)
         found = compare_raster(a, rust_native / name, notes)
@@ -289,8 +292,9 @@ def stage_table(receipt: dict) -> str:
 
 
 def run_one(args, dem: Path, name: str) -> bool:
+    dem = dem.resolve()
     delineate = polygonize_parity.load_delineate(args.fim_delineate)
-    root = Path(args.work) / name
+    root = (Path(args.work) / name).resolve()
     root.mkdir(parents=True, exist_ok=True)
     parent = subject = parent_path = subject_path = None
     if args.aoi:
@@ -300,7 +304,7 @@ def run_one(args, dem: Path, name: str) -> bool:
         legacy_runs.append(run_legacy(delineate, args, dem, root, parent, subject))
         rust_runs.append(run_rust(args, dem, root, parent_path, subject_path))
     raster_notes: list[str] = []
-    problems, native_status = compare_natives(root / "legacy", root / "legacy_native", root / "rust_native", raster_notes)
+    problems, native_status = compare_natives(root / "legacy", root / "legacy_native", root / "rust_native", raster_notes, args.flow_direction_method)
     problems += compare_cogs(root / "legacy", root / "rust", root)
     problems += polygonize_parity.compare(root / "legacy", root / "legacy", root / "rust")
     notes = raster_notes + sorted(polygonize_parity.NOTES)
@@ -314,6 +318,7 @@ def run_one(args, dem: Path, name: str) -> bool:
         "stream_area_sqmi": args.stream_area_sqmi,
         "ranks": args.ranks,
         "edge_check": not args.no_edge_check,
+        "flow_direction_method": args.flow_direction_method,
         "aoi": args.aoi,
         "legacy": args.legacy,
         "rs_args": args.rs_arg or [],
@@ -381,6 +386,7 @@ def main() -> int:
     parser.add_argument("--legacy", choices=("cpp", "rs"), default="cpp")
     parser.add_argument("--cpp-dir", default=os.environ.get("TAUDEM_CPP_DIR", r"C:\Program Files\TauDEM\TauDEM5Exe"))
     parser.add_argument("--ranks", type=int, default=8)
+    parser.add_argument("--flow-direction-method", choices=("d8", "dinfinity"), default="d8")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--stages", action="store_true", help="print delineate's stage table")
     parser.add_argument("--rs-arg", action="append", help="extra delineate argument (repeatable)")

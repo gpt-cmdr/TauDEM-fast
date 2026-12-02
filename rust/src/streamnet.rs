@@ -4,7 +4,10 @@
 mod ranks;
 mod writers;
 
-pub use writers::{write_shapefile, write_tree_and_coords};
+pub use writers::{
+    DecimalTies, write_shapefile, write_shapefile_with_ties, write_tree_and_coords,
+    write_tree_and_coords_with_ties,
+};
 
 use crate::Grid;
 use std::collections::HashMap;

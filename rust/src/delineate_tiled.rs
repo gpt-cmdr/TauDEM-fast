@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Out-of-core D8 delineation and StreamNet.
+//! Out-of-core delineation and StreamNet.
 
+mod dinfinity;
 mod labels;
 
 use std::sync::Mutex;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use taudem_rs::area_tiled::AreaOptions;
 use taudem_rs::cog::{self, CogProduct};
 use taudem_rs::d8_tiled::SteepSchedule;
+use taudem_rs::dinf_tiled;
 use taudem_rs::pipeline_tiled::{
     PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, pipeline_tiled_in_with_codes,
     plan,
@@ -93,6 +95,7 @@ pub(crate) fn run(
     let (width, height) = raster.dimensions();
     let threads = workers::threads();
     let edge_check = request.edge_check;
+    let maps_d8 = context.dinf_units.is_none();
     let area = AreaOptions::new(edge_check);
     let natives = TILED_NATIVES
         .iter()
@@ -117,7 +120,12 @@ pub(crate) fn run(
     let cog_slots = if 8 * writer_bytes <= budget { 2 } else { 1 };
     let max_samples = (budget / 2 / STREAM_BYTES_PER_SAMPLE) as usize;
     let resident = 64 * max_samples as u64;
-    let reserve = bands + cog_slots * writer_bytes + resident;
+    let dinf_perimeter = if maps_d8 {
+        0
+    } else {
+        dinf_tiled::perimeter_bytes(plan.spec)
+    };
+    let reserve = bands + cog_slots * writer_bytes + resident + dinf_perimeter;
     let reduced = ExecutionOptions {
         max_memory: Some(
             budget
@@ -131,14 +139,18 @@ pub(crate) fn run(
     let bands = band_bytes(&raster, tw, th);
     plan.budget = budget;
     plan.reserve_bytes += bands + resident;
+    if !maps_d8 {
+        plan.reserve_bytes += dinf_tiled::perimeter_bytes(plan.spec);
+    }
     plan.writer_bytes += cog_slots * writer_bytes;
-    if plan.reserve_bytes
+    let committed = plan.reserve_bytes
         + plan.perimeter_bytes
         + plan.writer_bytes
-        + plan.cache_bytes
-        + plan.workers as u64 * plan.worker_bytes
-        > budget
-    {
+        + plan.workers as u64 * plan.worker_bytes;
+    if !maps_d8 {
+        plan.cache_bytes = plan.cache_bytes.min(budget.saturating_sub(committed));
+    }
+    if committed + plan.cache_bytes > budget {
         return Err("--max-memory is too small for the delineate tile plan".into());
     }
     report_plan(&plan);
@@ -166,7 +178,7 @@ pub(crate) fn run(
     let start = Instant::now();
     let samples: Mutex<Vec<SparseSample>> = Mutex::new(Vec::new());
     let shorts: Mutex<Vec<Vec<i16>>> = Mutex::new(Vec::new());
-    let (stats, directions, coverage, pending_cogs) = loop {
+    let (stats, directions, coverage, pending_cogs, filled) = loop {
         let fel_out = Native::<f32>::create(
             context,
             "filled_dem.tif",
@@ -215,11 +227,15 @@ pub(crate) fn run(
         };
         let directions = cache.store::<u8>("delineate.direction", store_options);
         let coverage = cache.store::<u8>("delineate.coverage", store_options);
+        let filled = (!maps_d8).then(|| dinfinity::Filled::new(spec, &cache, store_options));
         samples.lock().unwrap_or_else(|p| p.into_inner()).clear();
 
         let fel_sink = |id: TileId, data: &[f32]| {
             if let Some(out) = &fel_out {
                 out.writer.submit_region(spec.rect(id), data)?;
+            }
+            if let Some(filled) = &filled {
+                filled.put(id, data)?;
             }
             cogs.fel.submit_map(id, data, cog::filled_value)
         };
@@ -261,15 +277,17 @@ pub(crate) fn run(
             }
             // A second slot can write final directions while later flats
             // resolve. With one slot, stage the directions in Pass D.
-            if cog_slots == 2 {
+            if maps_d8 && cog_slots == 2 {
                 directions_sink(id, data)?;
             }
             Ok(())
         };
         // The primary area: COG, natives, Threshold and StreamNet's samples.
         let ad8_sink = |id: TileId, rect: Rect, data: &[f32]| {
-            cogs.area
-                .submit_map(id, data, |a| cog::accumulation_value(a, factor))?;
+            if maps_d8 {
+                cogs.area
+                    .submit_map(id, data, |a| cog::accumulation_value(a, factor))?;
+            }
             if let Some(out) = &ad8_out {
                 out.writer.submit_region(rect, data)?;
             }
@@ -327,7 +345,7 @@ pub(crate) fn run(
                     .map(|(&v, &a)| {
                         if v == 0 {
                             0
-                        } else if a == SCALAR_NODATA {
+                        } else if maps_d8 && a == SCALAR_NODATA {
                             VALID | EDGE
                         } else {
                             VALID
@@ -338,14 +356,17 @@ pub(crate) fn run(
             if let Some(out) = &checked_out {
                 out.writer.submit_region(rect, checked)?;
             }
-            cogs.edge.submit_with(id, |values| {
-                values.extend(
-                    valid_cells
-                        .iter()
-                        .zip(checked)
-                        .map(|(&v, &a)| cog::edge_value(v != 0, a)),
-                );
-            })
+            if maps_d8 {
+                cogs.edge.submit_with(id, |values| {
+                    values.extend(
+                        valid_cells
+                            .iter()
+                            .zip(checked)
+                            .map(|(&v, &a)| cog::edge_value(v != 0, a)),
+                    );
+                })?;
+            }
+            Ok(())
         };
         let sinks = PipelineSinks {
             fel: Some(&fel_sink),
@@ -353,7 +374,7 @@ pub(crate) fn run(
             p: Some(&p_sink),
             ad8: Some(&ad8_sink),
             ad8_nc: None,
-            directions: (cog_slots == 1).then_some(&directions_sink as _),
+            directions: (maps_d8 && cog_slots == 1).then_some(&directions_sink as _),
             edge: Some(&edge_sink),
         };
         let outcome = pipeline_tiled_in_with_codes(
@@ -377,7 +398,7 @@ pub(crate) fn run(
                 let (fel, pending_cogs) = cogs.split();
                 finish_cogs([(fel, CogProduct::FilledDem)])?;
                 context.stages.end(finishing);
-                break (stats, directions, coverage, pending_cogs);
+                break (stats, directions, coverage, pending_cogs, filled);
             }
             PipelineOutcome::CrossingDetected => {
                 drop((fel_out, sd8_out, p_out, ad8_out, checked_out, src_out, cogs));
@@ -421,6 +442,9 @@ pub(crate) fn run(
         json!(stats.cache.peak_spilled_bytes),
     ));
     drop(dem);
+    if let (Some(filled), Some(units)) = (filled, context.dinf_units) {
+        dinfinity::write_products(context, &plan, filled, &coverage, &pending_cogs, units)?;
+    }
 
     let mut samples = samples.into_inner().unwrap_or_else(|p| p.into_inner());
     let stage = context.stages.begin("streamnet.elevations");
