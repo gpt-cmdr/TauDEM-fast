@@ -1,3 +1,141 @@
+# TauDEM-fast
+
+TauDEM-fast is the Rust engine in this TauDEM fork. It fills depressions, routes
+flow, accumulates contributing area, and delineates stream networks and catchments
+from GeoTIFF DEMs. The engine runs in one process and uses Rust threads. It does
+not require an MPI runtime, GDAL, or Python.
+
+## Install or build
+
+Download the Windows x64 ZIP or Linux x64 tarball and `SHA256SUMS` from
+[GitHub Releases](https://github.com/gpt-cmdr/TauDEM-fast/releases). Verify the
+archive with `Get-FileHash -Algorithm SHA256 <archive>` (PowerShell) or
+`sha256sum -c SHA256SUMS --ignore-missing` (Linux). Extract it, put the directory
+on your PATH, and run `taudem-fast --version`. The Linux executable is
+statically linked with musl.
+
+To build from source, install Rust 1.99.1 with rustup, Git, and a native linker
+(Visual Studio C++ Build Tools with the Windows SDK on Windows MSVC, or a C
+toolchain on Linux). Run these commands from the repository root.
+
+```sh
+cd rust
+cargo +1.99.1 build --release --locked
+cargo +1.99.1 test --release --locked
+```
+
+The executable is `target/release/taudem-fast` (`taudem-fast.exe` on Windows).
+See the [Rust command reference](rust/README.md) for flags and
+[release build instructions](docs/releasing.md) for the packaged targets.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `pitremove` | Fill depressions, with cardinal-only connectivity or a depression mask if needed. |
+| `d8flowdir` | Calculate D8 flow directions and slope on a filled DEM. |
+| `aread8` | Accumulate D8 contributing area with optional edge checking. |
+| `threshold` | Create a raster stream mask from contributing area. |
+| `streamnet` | Extract links, Strahler order and watershed labels. Use `--emulate-ranks N` to match link numbering and record order for a given MPI rank count. The standalone command runs in memory. |
+| `dinfflowdir` | Calculate D-infinity flow angles and slopes. |
+| `areadinf` | Accumulate D-infinity specific catchment area. Weight grids are supported. Outlet filtering (`-o`) is pending. |
+| `delineate` | Run the full D8 or D-infinity delineation workflow and write COGs, GeoParquet, and QA JSON. D8 still defines the stream network and catchment labels in D-infinity mode. |
+| `pipeline` | Fuse raster stages and write the requested intermediate rasters or COGs. |
+| `polygonize` | Build catchment polygons, stream and outlet GeoParquet, and QA from existing TauDEM outputs. |
+| `edge-qa` | Report edge contamination and coverage. |
+
+```sh
+taudem-fast delineate -z dem.tif --out products --stream-area-sqmi 1 \
+  --mode tiled --max-memory 2G --max-memory-hard 4G \
+  --receipt-json receipt.json --profile-json profile.json
+```
+
+## Memory and run records
+
+- `--mode auto` chooses in-memory or tiled execution from the raster size and
+  `--max-memory` budget. Set `--mode in-memory` to use whole grids or
+  `--mode tiled` for out-of-core processing. Tiled runs can spill to
+  `--scratch-dir`. Standalone `polygonize` and `edge-qa` stream row bands.
+- After counting Threshold hits, tiled `delineate` can raise the budget for
+  network, watershed, and polygon work up to `--max-memory-hard`. The hard
+  limit defaults to twice the requested budget. Set both limits equal for a
+  fixed planner budget. Budget raises appear in stderr and the run records.
+- `--receipt-json` records `delineate` inputs, SHA-256 digests, source and
+  dependency revisions, parameters, product sizes, and stage statistics.
+  Repeat `--input-digest PATH=SHA256HEX` to reuse digests already computed by
+  the caller. The receipt identifies supplied and computed digests.
+- `--profile-json` records stage timings and heap and process memory peaks.
+
+## Parity with upstream TauDEM
+
+TauDEM-fast follows the TauDEM algorithms and floating-point conventions for
+the ported workflows. The production TauDEM **5.5.0** reference matched the
+D-infinity delineation on Logan and Spring Creek bit for bit for native raster
+samples and nodata masks. The same runs matched normalized vectors, QA JSON,
+and COG samples through all overview levels. The StreamNet rank sweeps and
+earlier D8 end-to-end tests used Windows TauDEM 5.3.7. Those reports document
+format differences such as DBF header dates and signed zero on flat D8 slopes.
+For a matching network, use the same threshold, edge handling, and emulated
+rank count. [5.5.0 reference and gates](bench/results/wp-d6-dinfinity-delineate-2026-12.md) ·
+[D8 end-to-end gates](bench/results/wp-d5-delineate-2026-12.md) ·
+[StreamNet rank tests](bench/results/wp-d2-streamnet-2026-12.md)
+
+The four COGs, three GeoParquet files, and QA JSON matched by SHA-256 between
+tiled and in-memory runs for the reported Logan, Spring Creek, and ELC checks.
+Native GeoTIFF packing can vary with tile size. Tiled AreaD8's opt-in
+`--exact-area` changes rounding for large contributing areas.
+[Tiled parity](bench/results/wp-d7b-tiled-delineate-2026-12.md) ·
+[D-infinity parity](bench/results/wp-d6-dinfinity-delineate-2026-12.md) ·
+[COG optimization parity](bench/results/cog-tail-final-2026-12.md)
+
+## Benchmarks
+
+The committed LiDAR fleet run measured PitRemove → D8FlowDir → AreaD8,
+including writes. These are the fastest completed C++ result and the fastest
+Rust result from that campaign. [CLB-t3 LiDAR fleet](bench/results/clb-t3-real-lidar-2026-11.md)
+
+| Terrain | Cells | C++ wall time | Rust wall time | Rust peak RSS |
+|---|---:|---:|---:|---:|
+| Muncie | 36 M | 1,951.2 s | 1.85 s | 0.44 GiB |
+| Spring Creek | 56 M | 279.7 s | 2.53 s | 0.46 GiB |
+| RAS 7.0 template mosaic | 83 M | 1,035.9 s | 4.60 s | 0.81 GiB |
+| Lake Maurepas | 608 M | Timed out | 31.38 s | 5.02 GiB |
+| RBFS East CUDEM | 925 M | Timed out | 46.49 s | 7.57 GiB |
+| ELC LiDAR + CoNED | 1,139 M | — | 66.94 s | 9.10 GiB |
+| Amite WA1 | 1,284 M | — | 73.35 s | 11.14 GiB |
+| Tickfaw WS1, tiled at `8G` | 3,991 M | — | 201.41 s | 7.34 GiB |
+
+Full `delineate` also writes the COGs, GeoParquet and QA. The Windows runs used
+the case settings in their reports. D5's legacy baseline includes C++ MPI and
+Python postprocessing. The three latest ELC measurements use the optimized COG
+writer. [D5 comparisons](bench/results/wp-d5-delineate-2026-12.md) ·
+[D7B tiled baseline](bench/results/wp-d7b-tiled-delineate-2026-12.md) ·
+[Final COG timings](bench/results/cog-tail-final-2026-12.md)
+
+| Case | Mode | Reference time | Rust time | Rust peak RSS |
+|---|---|---:|---:|---:|
+| Logan, D5 | In memory | 17.1 s legacy | 0.44 s | — |
+| Spring Creek, D5 | Tiled `2G`, unchecked, AOI | 306.0 s legacy | 6.5 s | — |
+| ELC, D7B | In memory | — | 160.5 s | 12.21 GiB |
+| ELC, final COG pass | Tiled `2G` | 120.08 s before pass | 96.16 s | 1.14 GiB |
+| ELC, final COG pass | Tiled `4G` | 109.82 s before pass | 93.10 s | 2.71 GiB |
+| ELC, final COG pass | Tiled `8G` | 106.53 s before pass | 92.55 s | 4.64 GiB |
+
+## Tools available only in upstream C++
+
+`catchhydrogeo`, `catchoutlets`, `connectdown`, `d8flowpathextremeup`,
+`d8hdisttostrm`, `d8vdisttostrm`, `dinfavalanche`, `dinfconclimaccum`,
+`dinfdecayaccum`, `dinfdistdown`, `dinfdistup`, `dinfrevaccum`,
+`dinftranslimaccum`, `dinfupdependence`, `dropanalysis`, `editraster`,
+`flowdircond`, `gagewatershed`, `gridnet`, `inundepth`, `lengtharea`,
+`moveoutletstostreams`, `peukerdouglas`, `retlimflow`, `setregion`, `sinmapsi`,
+`siregion`, `slopearea`, `slopearearatio`, `slopeavedown`, `twi`.
+See the [CMake targets](src/CMakeLists.txt) and
+[port inventory](docs/rust-port/SCOPE.md).
+The binary archives contain the Rust engine.
+
+---
+
 # TauDEM
 
 **TauDEM (Terrain Analysis Using Digital Elevation Models)** is a suite of Digital Elevation Model (DEM) tools for the extraction and analysis of hydrologic information from topography as represented by a DEM.

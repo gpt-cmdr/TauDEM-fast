@@ -1,4 +1,4 @@
-# TauDEM Rust stage one
+# TauDEM-fast command reference
 
 Build with `cargo build --release --locked` from this directory. The executable
 is `target/release/taudem-fast` (`.exe` on Windows). Set `RAYON_NUM_THREADS` to
@@ -9,6 +9,11 @@ taudem-fast pitremove -z dem.tif -fel fel.tif [-4] [-depmask mask.tif]
 taudem-fast d8flowdir -fel fel.tif -p p.tif -sd8 sd8.tif
 taudem-fast aread8 -p p.tif -ad8 ad8.tif [-nc | --ad8-nc ad8nc.tif] [--exact-area]
 taudem-fast threshold -ssa area.tif -src src.tif [-thresh 100] [-mask mask.tif]
+taudem-fast dinfflowdir -fel fel.tif -ang ang.tif -slp slp.tif
+taudem-fast areadinf -ang ang.tif -sca sca.tif [-wg weights.tif] [-nc | --sca-nc unchecked.tif]
+taudem-fast streamnet -fel fel.tif -p p.tif -ad8 ad8.tif -src src.tif \
+                     -ord ord.tif -tree tree.dat -coord coord.dat -net net.shp -w w.tif \
+                     [--emulate-ranks N] [-sw]
 taudem-fast pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8.tif]
                    [-4] [-depmask mask.tif] [-nc | --ad8-nc ad8nc.tif]
                    [-src src.tif [-thresh 100]]
@@ -49,12 +54,11 @@ uses Terrio's row-based decoder when available. Compressed strips may be
 decoded from the start for each window. For trusted inputs that still hit the
 limit, set `TERRIO_TIFF_MAX_CHUNK_BYTES` to at least the largest decoded block.
 
-Every subcommand also accepts `--mode auto|in-memory|tiled`, `--max-memory
+The raster tools, `pipeline`, and `delineate` accept `--mode auto|in-memory|tiled`, `--max-memory
 BYTES` (such as `4G` or `512M`; default the smaller of 65% of Terrio's
 `usable_memory()` and 75% of available memory), `--tile-size CELLS` and
-`--scratch-dir DIR` (default the system temporary directory). Every
-subcommand runs out of core with `--mode tiled`, and its outputs are
-identical to the in-memory ones cell for cell. `--mode auto`, the default,
+`--scratch-dir DIR` (default the system temporary directory). These tools run out of core with `--mode tiled` and match in-memory raster
+samples cell for cell. The standalone `streamnet` command runs in memory. `--mode auto`, the default,
 runs tiled when the in-memory estimate exceeds the budget or the raster
 passes the in-memory limit of 4,294,967,295 cells, and prints its choice.
 The estimate is 48 MiB plus a measured peak per cell: PitRemove 6.5 bytes
@@ -200,8 +204,10 @@ from Pass D and areas from Pass E, each COG on a background writer thread
 that overlaps the following passes; edge contamination waits compressed
 in the tile cache and is written last. A writer holds about eight 512-row
 slabs of the raster (0.5 GiB at 36,000 columns), charged to
-`--max-memory`; two write at once when that fits in a quarter of the
-budget. Tiled and in-memory COGs are byte for byte identical.
+`--max-memory`; the tiled delineation planner allows two writers where the budget can
+support them. It can overlap writers with network and polygon output.
+[Final COG measurements](../bench/results/cog-tail-final-2026-12.md)
+Tiled and in-memory COGs matched byte for byte in the reported tests.
 
 ## Fused delineation for fim-commander
 
