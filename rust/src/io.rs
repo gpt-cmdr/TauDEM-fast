@@ -137,7 +137,7 @@ impl Raster {
 
     // Conversions and unsupported direct reads use native window buffers.
     // Keep windows block-aligned except when Terrio needs to read a large strip by rows.
-    fn read_stripes(&mut self, mut append: impl FnMut(RasterData)) -> Result<()> {
+    pub fn read_stripes(&mut self, mut append: impl FnMut(RasterData)) -> Result<()> {
         let width = self.input.width();
         let height = self.input.height();
         let (block_width, block) = self.input.block_size().unwrap_or((width, 1));
@@ -234,6 +234,7 @@ pub enum Product<'a> {
     /// Float rows produced on demand: `fill(first_row, rows)` writes whole rows.
     FloatRows(&'a (dyn Fn(usize, &mut [f32]) + Sync), f32),
     Direction(&'a [u8]),
+    Int(&'a [i32], i32),
     ShortRows(&'a (dyn Fn(usize, &mut [i16]) + Sync), i16),
 }
 
@@ -243,6 +244,7 @@ pub fn write(path: &str, header: &RasterDataset, product: Product<'_>) -> Result
     }
     let (data_type, nodata, predictor) = match product {
         Product::Float(_, nd) | Product::FloatRows(_, nd) => (DataType::F32, f64::from(nd), "3"),
+        Product::Int(_, nd) => (DataType::I32, f64::from(nd), "2"),
         Product::Direction(_) => (DataType::I16, f64::from(P_NODATA), "2"),
         Product::ShortRows(_, nd) => (DataType::I16, f64::from(nd), "2"),
     };
@@ -261,6 +263,11 @@ pub fn write(path: &str, header: &RasterDataset, product: Product<'_>) -> Result
     let mut writer = GeoTiffWriter::create(path, &header, &options)?;
     match product {
         Product::Float(values, _) => {
+            for stripe in values.chunks(width * TILE) {
+                writer.write_rows_slice(stripe, stripe.len() / width, None)?;
+            }
+        }
+        Product::Int(values, _) => {
             for stripe in values.chunks(width * TILE) {
                 writer.write_rows_slice(stripe, stripe.len() / width, None)?;
             }

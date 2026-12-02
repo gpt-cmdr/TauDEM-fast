@@ -2,6 +2,7 @@
 
 mod d8flowdir_tiled;
 mod io;
+mod streamnet_cli;
 mod threshold_tiled;
 mod tiled_aread8;
 mod tiled_pipeline;
@@ -32,13 +33,16 @@ taudem-rs pitremove  -z DEM -fel FILLED [-4] [-depmask MASK]
 taudem-rs d8flowdir  -fel FILLED -p DIRECTIONS -sd8 SLOPE
 taudem-rs aread8     -p DIRECTIONS -ad8 AREA [-nc | --ad8-nc UNCHECKED] [--exact-area]
 taudem-rs threshold  -ssa AREA -src STREAMS [-thresh VALUE] [-mask MASK]
+taudem-rs streamnet  -fel FILLED -p DIRECTIONS -ad8 AREA -src STREAMS
+                         -ord ORDER -tree TREE -coord COORD -net NETWORK.shp -w LABELS
+                         [--emulate-ranks N] [-sw] (in-memory only)
 taudem-rs pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 AREA]
                          [-4] [-depmask MASK] [-nc | --ad8-nc UNCHECKED]
                          [-src STREAMS [-thresh VALUE]]
 Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
 
-All inputs and outputs are GeoTIFFs. Pipeline computes area even without
+Raster inputs and outputs are GeoTIFFs. Pipeline computes area even without
 output paths. -nc disables edge-contamination checks. --ad8-nc writes
 unchecked area alongside the default checked -ad8 using one accumulation.
 Pipeline thresholds its primary area (checked unless -nc). Cutoff defaults
@@ -85,6 +89,12 @@ fn run(args: Vec<String>) -> Result<()> {
         "d8flowdir" => (&["-fel", "-p", "-sd8"], &[]),
         "aread8" => (&["-p", "-ad8"], &["-nc", "--ad8-nc", "--exact-area"]),
         "threshold" => (&["-ssa", "-src"], &["-thresh", "-mask"]),
+        "streamnet" => (
+            &[
+                "-fel", "-p", "-ad8", "-src", "-ord", "-tree", "-coord", "-net", "-w",
+            ],
+            &["--emulate-ranks", "-sw"],
+        ),
         "pipeline" => (
             &["-z"],
             &[
@@ -104,25 +114,31 @@ fn run(args: Vec<String>) -> Result<()> {
             && flag != "--profile-json"
             && !ExecutionOptions::FLAGS.contains(&flag)
         {
-            return Err(if matches!(flag, "-o" | "-wg" | "-sfdr") {
+            return Err(if command == "streamnet"
+                && matches!(flag, "-o" | "-olyr" | "-olyrno" | "-netlyr")
+            {
+                format!("{flag} is unsupported by taudem-rs streamnet")
+            } else if matches!(flag, "-o" | "-wg" | "-sfdr") {
                 format!("{flag} is not supported in stage one")
             } else {
                 format!("unknown option {flag} for {command}")
             }
             .into());
         }
-        let value = if matches!(flag, "-4" | "-nc" | "--exact-area") {
+        let value = if matches!(flag, "-4" | "-nc" | "--exact-area" | "-sw") {
             ""
         } else {
             args.next()
                 .filter(|path| flag == "-thresh" || !path.starts_with('-'))
                 .ok_or_else(|| {
-                    let what =
-                        if matches!(flag, "--mode" | "--max-memory" | "--tile-size" | "-thresh") {
-                            "value"
-                        } else {
-                            "path"
-                        };
+                    let what = if matches!(
+                        flag,
+                        "--mode" | "--max-memory" | "--tile-size" | "-thresh" | "--emulate-ranks"
+                    ) {
+                        "value"
+                    } else {
+                        "path"
+                    };
                     format!("{flag} requires a {what}")
                 })?
         };
@@ -238,7 +254,9 @@ fn run(args: Vec<String>) -> Result<()> {
         std::hint::black_box(area);
         Ok::<(), Box<dyn std::error::Error>>(())
     };
-    if command == "threshold" {
+    if command == "streamnet" {
+        cells = streamnet_cli::run(&options, &mut timings)?;
+    } else if command == "threshold" {
         let reading = profile::span("read");
         let mut raster = Raster::open(options["-ssa"])?;
         let (width, height) = raster.dimensions();
@@ -473,6 +491,12 @@ fn wants_tiled(
     options: &HashMap<&str, &str>,
     execution: &ExecutionOptions,
 ) -> Result<bool> {
+    if command == "streamnet" {
+        if execution.mode == ExecutionMode::Tiled {
+            return Err("streamnet supports only in-memory execution".into());
+        }
+        return Ok(false);
+    }
     let exact = options.contains_key("--exact-area");
     match execution.mode {
         ExecutionMode::Tiled => Ok(true),

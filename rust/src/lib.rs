@@ -10,6 +10,7 @@ mod flood;
 pub mod pipeline_tiled;
 pub mod pitremove_tiled;
 pub mod profile;
+pub mod streamnet;
 pub mod threshold;
 pub mod tiling;
 
