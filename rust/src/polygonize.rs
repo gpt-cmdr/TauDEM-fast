@@ -203,15 +203,71 @@ pub fn polygonize_bands(
     graph_bytes: Option<usize>,
     rows: impl Fn(usize) -> std::ops::Range<usize> + Sync,
 ) -> Result<Vec<Catchment>, String> {
+    let budget = graph_bytes.map(|limit| GraphBudget::new(0, limit));
+    polygonize_bands_budgeted(width, height, count, source, budget.as_ref(), rows)
+}
+
+/// Memory admission for the corner graph, including the caller's fixed reserve.
+pub struct GraphBudget {
+    hard: usize,
+    used: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl GraphBudget {
+    pub fn new(reserve: usize, hard: usize) -> Self {
+        Self {
+            hard,
+            used: AtomicUsize::new(reserve),
+            peak: AtomicUsize::new(reserve),
+        }
+    }
+
+    pub fn peak_bytes(&self) -> usize {
+        self.peak.load(Relaxed)
+    }
+
+    fn charge(&self, bytes: usize) -> Result<(), String> {
+        let mut used = self.used.load(Relaxed);
+        loop {
+            let needed = used.saturating_add(bytes);
+            if needed > self.hard {
+                return Err(format!(
+                    "catchment boundary graph needs at least {needed} bytes, above the memory ceiling ({} bytes)",
+                    self.hard
+                ));
+            }
+            match self
+                .used
+                .compare_exchange_weak(used, needed, Relaxed, Relaxed)
+            {
+                Ok(_) => {
+                    self.peak.fetch_max(needed, Relaxed);
+                    return Ok(());
+                }
+                Err(current) => used = current,
+            }
+        }
+    }
+}
+
+/// Trace vertex bands while measuring and bounding the corner graph.
+pub fn polygonize_bands_budgeted(
+    width: usize,
+    height: usize,
+    count: usize,
+    source: &dyn LabelRows,
+    budget: Option<&GraphBudget>,
+    rows: impl Fn(usize) -> std::ops::Range<usize> + Sync,
+) -> Result<Vec<Catchment>, String> {
     if width == 0 || height == 0 || width >= u32::MAX as usize || height >= u32::MAX as usize {
         return Err("polygonize needs a nonempty grid under 2^32 - 1 cells a side".into());
     }
-    let remaining = graph_bytes.map(AtomicUsize::new);
     let bands: Vec<Band> = (0..count)
         .into_par_iter()
         .map(|b| {
             let r = rows(b);
-            trace_band(width, height, r.start, r.end, source, remaining.as_ref())
+            trace_band(width, height, r.start, r.end, source, budget)
         })
         .collect::<Result<_, String>>()?;
     let (next, labels, saddle, corners) = resolve(&bands)?;
@@ -257,7 +313,7 @@ fn trace_band(
     r0: usize,
     r1: usize,
     source: &dyn LabelRows,
-    remaining: Option<&AtomicUsize>,
+    budget: Option<&GraphBudget>,
 ) -> Result<Band, String> {
     // Cell rows first..last: the row above the band and the band's own.
     let first = r0.saturating_sub(1);
@@ -389,10 +445,10 @@ fn trace_band(
                         continue;
                     }
                     let corners = band.corners.len();
-                    if let Some(remaining) = remaining
+                    if let Some(budget) = budget
                         && corners == charged
                     {
-                        charge(remaining, CHUNK * CORNER_BYTES)?;
+                        budget.charge(CHUNK * CORNER_BYTES)?;
                         charged += CHUNK;
                     }
                     let id = u32::try_from(corners)
@@ -474,27 +530,13 @@ fn trace_band(
             }
         }
     }
-    if let Some(remaining) = remaining {
-        remaining.fetch_add((charged - band.corners.len()) * CORNER_BYTES, Relaxed);
-        charge(
-            remaining,
-            96 * (band.top_s.len() + band.bottom_n.len() + band.stats.len()),
-        )?;
+    if let Some(budget) = budget {
+        budget
+            .used
+            .fetch_sub((charged - band.corners.len()) * CORNER_BYTES, Relaxed);
+        budget.charge(96 * (band.top_s.len() + band.bottom_n.len() + band.stats.len()))?;
     }
     Ok(band)
-}
-
-fn charge(remaining: &AtomicUsize, bytes: usize) -> Result<(), String> {
-    let mut left = remaining.load(Relaxed);
-    loop {
-        let next = left
-            .checked_sub(bytes)
-            .ok_or("catchment boundaries exceed --max-memory; increase the budget")?;
-        match remaining.compare_exchange_weak(left, next, Relaxed, Relaxed) {
-            Ok(_) => return Ok(()),
-            Err(current) => left = current,
-        }
-    }
 }
 
 impl Band {

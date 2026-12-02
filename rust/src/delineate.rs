@@ -39,7 +39,9 @@ use taudem_rs::streamnet::{
     streamnet, write_shapefile_with_ties, write_tree_and_coords_with_ties,
 };
 use taudem_rs::threshold::{STREAM_NODATA, threshold};
-use taudem_rs::tiling::{ExecutionMode, ExecutionOptions, TileElement, decode_tile, encode_tile};
+use taudem_rs::tiling::{
+    ExecutionMode, ExecutionOptions, TileElement, decode_tile, encode_tile, parse_bytes,
+};
 use taudem_rs::{
     ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8_dual, area_dinf_dual, d8_steep,
     dinf_flow, pit_remove,
@@ -59,7 +61,8 @@ taudem-rs delineate  -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
                          [--write-native-rasters DIR] [--receipt-json PATH]
                          [--input-digest PATH=SHA256HEX]...
                          [--profile-json PATH] [--mode auto|in-memory|tiled]
-                         [--max-memory BYTES] [--tile-size CELLS] [--scratch-dir DIR]
+                         [--max-memory BYTES] [--max-memory-hard BYTES]
+                         [--tile-size CELLS] [--scratch-dir DIR]
 
 delineate writes fim-commander's taudem-delineate products into DIR from the
 DEM, read once: filled_dem.tif, flow_direction.tif, flow_accumulation_sqmi.tif
@@ -83,7 +86,9 @@ dinf_area_checked.tif in D-infinity mode. When it is DIR itself, the filled_dem 
 name, as in fim-commander's output folder. --receipt-json records versions,
 the source revision, input SHA-256 hashes, parameters, per-stage timings and
 peak memory. Repeat --input-digest for inputs whose SHA-256 is already known.
-The receipt marks supplied hashes as caller and hashes other inputs itself.";
+The receipt marks supplied hashes as caller and hashes other inputs itself.
+Tiled mode may raise --max-memory after Threshold, up to --max-memory-hard
+(default twice --max-memory). The profile and receipt record any raise.";
 
 /// fim-commander's default `mpi_ranks`.
 const DEFAULT_RANKS: u32 = 8;
@@ -173,10 +178,11 @@ pub struct Request {
     input_digests: HashMap<PathBuf, String>,
     pub profile: Option<String>,
     pub execution: ExecutionOptions,
+    pub hard_memory_bytes: u64,
     pub argv: Vec<String>,
 }
 
-const VALUED: [&str; 16] = [
+const VALUED: [&str; 17] = [
     "-z",
     "--out",
     "--stream-area-sqmi",
@@ -191,6 +197,7 @@ const VALUED: [&str; 16] = [
     "--profile-json",
     "--mode",
     "--max-memory",
+    "--max-memory-hard",
     "--tile-size",
     "--scratch-dir",
 ];
@@ -266,7 +273,20 @@ impl Request {
         if values.contains_key("--subject-area") && !values.contains_key("--parent-domain") {
             return Err("INPUT_ARTIFACT_INVALID: subject_area requires parent_domain".into());
         }
-        let execution = ExecutionOptions::from_flags(|flag| values.get(flag).copied())?;
+        let mut execution = ExecutionOptions::from_flags(|flag| values.get(flag).copied())?;
+        let requested = execution.memory_budget();
+        execution.max_memory = Some(requested);
+        let hard_memory_bytes = if let Some(value) = values.get("--max-memory-hard") {
+            let hard = parse_bytes(value).map_err(|e| format!("--max-memory-hard: {e}"))?;
+            if hard < requested {
+                return Err(format!(
+                    "--max-memory-hard ({hard} bytes) must be at least --max-memory ({requested} bytes)"
+                ).into());
+            }
+            hard
+        } else {
+            requested.saturating_mul(2)
+        };
         let dem = required("-z")?;
         let parent = values.get("--parent-domain").map(|v| v.to_string());
         let subject = values.get("--subject-area").map(|v| v.to_string());
@@ -291,6 +311,7 @@ impl Request {
             input_digests,
             profile: values.get("--profile-json").map(|v| v.to_string()),
             execution,
+            hard_memory_bytes,
             argv: std::iter::once("delineate".to_string())
                 .chain(args.iter().cloned())
                 .collect(),
@@ -525,6 +546,7 @@ pub struct Context<'a> {
     pub dinf_units: Option<DinfUnits>,
     pub stages: Stages,
     pub counts: Vec<(&'static str, Value)>,
+    pub memory_budget_raise: Option<Value>,
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -589,6 +611,7 @@ pub fn run(args: &[String]) -> Result<()> {
         dinf_units,
         stages,
         counts: Vec::new(),
+        memory_budget_raise: None,
     };
     context.stages.end(open);
 
@@ -611,6 +634,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 ("threads", rayon::current_num_threads().to_string()),
                 ("cells", cells.to_string()),
                 ("total_s", format!("{total_s:.6}")),
+                (
+                    "memory_budget_raise",
+                    json!(context.memory_budget_raise).to_string(),
+                ),
             ],
             cells as usize,
         );
@@ -1520,6 +1547,7 @@ fn receipt(
             "subject_area": request.subject,
             "execution_mode": request.execution.mode.name(),
             "max_memory_bytes": request.execution.memory_budget(),
+            "max_memory_hard_bytes": request.hard_memory_bytes,
             "tile_size": request.execution.tile_size,
             "write_native_rasters": request.natives.as_ref().map(|d| d.to_string_lossy()),
         },
@@ -1533,6 +1561,7 @@ fn receipt(
         "qa_status": summary.get("qa_status"),
         "outputs": outputs,
         "native_outputs": natives,
+        "memory_budget_raise": context.memory_budget_raise,
         "stages": context.stages.records,
         "memory": {
             "heap_peak_bytes": profile::heap_peak(),
@@ -1613,6 +1642,37 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.to_string().contains("duplicate --input-digest"));
+    }
+
+    #[test]
+    fn hard_memory_defaults_to_twice_the_requested_cap() {
+        let parse = |options: &[&str]| {
+            Request::parse(
+                &[
+                    "-z",
+                    "dem.tif",
+                    "--out",
+                    "out",
+                    "--thresh",
+                    "1",
+                    "--max-memory",
+                    "3G",
+                ]
+                .into_iter()
+                .chain(options.iter().copied())
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(parse(&[]).unwrap().hard_memory_bytes, 6 << 30);
+        assert_eq!(
+            parse(&["--max-memory-hard", "4G"])
+                .unwrap()
+                .hard_memory_bytes,
+            4 << 30
+        );
+        let err = parse(&["--max-memory-hard", "2G"]).err().unwrap();
+        assert!(err.to_string().contains("must be at least --max-memory"));
     }
 
     #[test]

@@ -41,6 +41,60 @@ const EDGE: u8 = 2;
 /// and the downstream vector representation, including spare capacities.
 const STREAM_BYTES_PER_SAMPLE: u64 = 640;
 
+#[derive(Default)]
+struct ThresholdHits {
+    count: u64,
+    samples: Vec<SparseSample>,
+}
+
+struct PostEBudget {
+    requested: u64,
+    effective: u64,
+    hard: u64,
+    reason: Option<&'static str>,
+}
+
+impl PostEBudget {
+    fn new(requested: u64, hard: u64) -> Self {
+        Self {
+            requested,
+            effective: requested,
+            hard,
+            reason: None,
+        }
+    }
+
+    fn admit(&mut self, needed: u64, reason: &'static str) -> Result<()> {
+        if needed > self.hard {
+            return Err(format!(
+                "{reason} needs at least {needed} bytes ({:.3} GiB), above --max-memory-hard ({} bytes)",
+                needed as f64 / (1u64 << 30) as f64,
+                self.hard,
+            )
+            .into());
+        }
+        if needed > self.effective {
+            self.effective = needed;
+            self.reason = Some(reason);
+            eprintln!(
+                "warning: tiled delineate raised --max-memory from {} to {} bytes for {reason} (hard ceiling {} bytes)",
+                self.requested, self.effective, self.hard,
+            );
+        }
+        Ok(())
+    }
+
+    fn raise_record(&self) -> Option<Value> {
+        self.reason.map(|reason| {
+            json!({
+                "requested_bytes": self.requested,
+                "effective_bytes": self.effective,
+                "reason": reason,
+            })
+        })
+    }
+}
+
 /// A background native writer.
 struct Native<T> {
     path: String,
@@ -126,8 +180,11 @@ pub(crate) fn run(
     };
     let writer_bytes = cog::streaming_bytes(width);
     let budget = execution.memory_budget();
-    let max_samples = (budget / 2 / STREAM_BYTES_PER_SAMPLE) as usize;
-    let resident = 64 * max_samples as u64;
+    let hard = request.hard_memory_bytes;
+    // Maintain the original Pass A–E layout and bound the samples kept in
+    // Pass E even if the threshold is too dense for the hard ceiling.
+    let max_samples = hard / 2 / STREAM_BYTES_PER_SAMPLE;
+    let resident = 64 * (budget / 2 / STREAM_BYTES_PER_SAMPLE);
     let plan_for = |slots| -> Result<PipelinePlan> {
         let reserve = reader_bytes(preferred.spec)
             + slots * writer_bytes
@@ -183,9 +240,8 @@ pub(crate) fn run(
 
     let stage = context.stages.begin("tiled_pipeline");
     let start = Instant::now();
-    let samples: Mutex<Vec<SparseSample>> = Mutex::new(Vec::new());
     let shorts: Mutex<Vec<Vec<i16>>> = Mutex::new(Vec::new());
-    let (stats, directions, coverage, pending_cogs, filled) = loop {
+    let (stats, directions, coverage, pending_cogs, filled, hits) = loop {
         let fel_out = Native::<f32>::create(
             context,
             "filled_dem.tif",
@@ -242,7 +298,7 @@ pub(crate) fn run(
         let directions = cache.store::<u8>("delineate.direction", store_options);
         let coverage = cache.store::<u8>("delineate.coverage", store_options);
         let filled = (!maps_d8).then(|| dinfinity::Filled::new(spec, &cache, store_options));
-        samples.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let hits = Mutex::new(ThresholdHits::default());
 
         let fel_sink = |id: TileId, data: &[f32]| {
             if let Some(out) = &fel_out {
@@ -314,34 +370,38 @@ pub(crate) fn run(
             let written = src_out
                 .as_ref()
                 .map_or(Ok(()), |out| out.writer.submit_region(rect, &codes));
-            let result = (|| {
+            let result = (|| -> tiling::Result<()> {
                 written?;
                 let count = codes.iter().filter(|&&c| c == 1).count();
                 if count == 0 {
                     return Ok(());
                 }
+                {
+                    let mut hits = hits.lock().unwrap_or_else(|p| p.into_inner());
+                    hits.count += count as u64;
+                    if hits.count > max_samples {
+                        return Ok(());
+                    }
+                }
+                // Fetch outside the lock so worker reads stay concurrent.
                 let dir = directions.get(id)?.ok_or_else(|| {
                     tiling::Error::Invalid(format!("no directions kept for {id:?}"))
                 })?;
-                let mut samples = samples.lock().unwrap_or_else(|p| p.into_inner());
-                if samples.len() + count > max_samples {
-                    return Err(tiling::Error::Invalid(
-                        "stream graph exceeds --max-memory; increase the budget or stream threshold".into(),
-                    ));
-                }
-                samples.extend(codes.iter().enumerate().filter_map(|(i, &c)| {
-                    if c != 1 {
-                        return None;
-                    }
-                    let (x, y) = (rect.x + i % rect.width, rect.y + i / rect.width);
-                    Some(SparseSample {
-                        cell: y * width + x,
-                        elevation: 0.0,
-                        area: data[i],
-                        outlet_id: None,
-                        direction: dir[i],
-                    })
-                }));
+                let mut hits = hits.lock().unwrap_or_else(|p| p.into_inner());
+                hits.samples
+                    .extend(codes.iter().enumerate().filter_map(|(i, &c)| {
+                        if c != 1 {
+                            return None;
+                        }
+                        let (x, y) = (rect.x + i % rect.width, rect.y + i / rect.width);
+                        Some(SparseSample {
+                            cell: y * width + x,
+                            elevation: 0.0,
+                            area: data[i],
+                            outlet_id: None,
+                            direction: dir[i],
+                        })
+                    }));
                 Ok(())
             })();
             give_back(codes);
@@ -409,7 +469,8 @@ pub(crate) fn run(
                 let (fel, pending_cogs) = cogs.split();
                 finish_cogs([(fel, CogProduct::FilledDem)])?;
                 context.stages.end(finishing);
-                break (stats, directions, coverage, pending_cogs, filled);
+                let hits = hits.into_inner().unwrap_or_else(|p| p.into_inner());
+                break (stats, directions, coverage, pending_cogs, filled, hits);
             }
             PipelineOutcome::CrossingDetected => {
                 drop((fel_out, sd8_out, p_out, ad8_out, checked_out, src_out, cogs));
@@ -419,6 +480,35 @@ pub(crate) fn run(
             }
         }
     };
+    let ThresholdHits {
+        count: hit_count,
+        mut samples,
+    } = hits;
+    let mut post_e = PostEBudget::new(budget, hard);
+    let graph_bytes = hit_count.saturating_mul(STREAM_BYTES_PER_SAMPLE);
+    // Retain the planner's half-budget reservation for the stream graph.
+    // Also check the graph against the known cache and live COG buffers.
+    let cache_and_cogs = plan.cache_bytes + cog_slots * writer_bytes;
+    post_e.admit(
+        graph_bytes
+            .saturating_mul(2)
+            .max(graph_bytes.saturating_add(cache_and_cogs)),
+        "stream graph",
+    )?;
+    debug_assert_eq!(hit_count, samples.len() as u64);
+    let (tw, th) = spec.tile_size();
+    let tile_cells = (tw.min(width) * th.min(height)) as u64;
+    let perimeter = 2 * (tw + th) as u64 * spec.tile_count() as u64;
+    let native_labels = u64::from(request.natives.is_some()) * 6 * 3 * tile_cells;
+    let labels_working = (16 * tile_cells + native_labels) * plan.workers as u64;
+    post_e.admit(
+        cache_and_cogs
+            + hit_count * 128
+            + 16 * perimeter
+            + 64 * spec.tile_count() as u64
+            + labels_working,
+        "watershed labels and tile perimeters",
+    )?;
     if edge_check
         && let (Some(from), Some(to)) = (
             request.native("d8_area_cells.tif"),
@@ -457,7 +547,6 @@ pub(crate) fn run(
         dinfinity::write_products(context, &plan, filled, &coverage, &pending_cogs, units)?;
     }
 
-    let mut samples = samples.into_inner().unwrap_or_else(|p| p.into_inner());
     let stage = context.stages.begin("streamnet.elevations");
     sample_elevations(
         &request.product("filled_dem.tif"),
@@ -532,15 +621,14 @@ pub(crate) fn run(
     let stage = context.stages.begin("polygonize");
     let band_bytes = (width as u64 * (8 * (labels.rows_per_band as u64 + 1) + 24))
         * threads.min(labels.count) as u64;
-    let graph_bytes = budget
-        .checked_sub(
-            plan.cache_bytes
-                + band_bytes
-                + (budget / 8).min(64 << 20)
-                + (stream_cells as u64 * 128),
-        )
-        .ok_or("--max-memory is too small for polygonize's working bands")?;
-    let catchments = polygonize::polygonize_bands(
+    let polygon_reserve =
+        plan.cache_bytes + band_bytes + (budget / 8).min(64 << 20) + (stream_cells as u64 * 128);
+    post_e.admit(polygon_reserve, "polygonize working bands")?;
+    let polygon_budget = polygonize::GraphBudget::new(
+        polygon_reserve as usize,
+        usize::try_from(hard).unwrap_or(usize::MAX),
+    );
+    let catchments = polygonize::polygonize_bands_budgeted(
         width,
         height,
         labels.count,
@@ -548,9 +636,14 @@ pub(crate) fn run(
             tiles: &labels,
             qa: &qa,
         },
-        Some(graph_bytes as usize),
+        Some(&polygon_budget),
         |band| labels.rows(band),
     )?;
+    post_e.admit(
+        polygon_budget.peak_bytes() as u64,
+        "catchment boundary graph",
+    )?;
+    context.memory_budget_raise = post_e.raise_record();
     drop(labels);
     context.stages.end(stage);
     write_vectors(context, info, &qa, catchments, &streams)
@@ -594,4 +687,26 @@ struct LabelScratch {
     trace: Vec<i64>,
     labels: Vec<i32>,
     order: Vec<i16>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PostEBudget;
+
+    #[test]
+    fn post_e_admission_raises_only_as_needed_and_stops_at_ceiling() {
+        let mut budget = PostEBudget::new(100, 150);
+        budget.admit(100, "stream graph").unwrap();
+        assert!(budget.raise_record().is_none());
+        budget.admit(125, "stream graph").unwrap();
+        budget.admit(110, "watershed labels").unwrap();
+        let record = budget.raise_record().unwrap();
+        assert_eq!(record["requested_bytes"], 100);
+        assert_eq!(record["effective_bytes"], 125);
+        assert_eq!(record["reason"], "stream graph");
+        budget.admit(150, "catchment boundary graph").unwrap();
+        let error = budget.admit(151, "catchment boundary graph").unwrap_err();
+        assert!(error.to_string().contains("151 bytes"));
+        assert!(error.to_string().contains("--max-memory-hard (150 bytes)"));
+    }
 }

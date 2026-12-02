@@ -212,8 +212,8 @@ taudem-rs delineate -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
                     [--parent-domain POLYGONS [--subject-area POLYGONS]]
                     [--write-native-rasters DIR] [--receipt-json PATH] [--profile-json PATH]
                     [--input-digest PATH=SHA256HEX]...
-                    [--mode auto|in-memory|tiled] [--max-memory BYTES] [--tile-size CELLS]
-                    [--scratch-dir DIR]
+                    [--mode auto|in-memory|tiled] [--max-memory BYTES] [--max-memory-hard BYTES]
+                    [--tile-size CELLS] [--scratch-dir DIR]
 ```
 
 `delineate` replaces fim-commander's whole `taudem-delineate` stage: the MPI
@@ -282,20 +282,18 @@ it as scratch. The run peaks at about 11 to 12 bytes per cell plus the
 COG writers' row buffers: ELC (1.14 billion cells) at 12.5 GiB, Spring
 Creek (55.5 million cells) at 0.86 GiB.
 
-`--mode tiled` runs PitRemove, D8FlowDir, the dual AreaD8 and Threshold in
-the fused tiled pipeline within `--max-memory`, and writes the COGs and
-native rasters from its tiles; filled tiles wait compressed, in a store of
-their own that spills to `--scratch-dir` beyond 64 MiB, until Pass E has
-found the tile's stream cells (in the pipeline's cache they crowded out the
-layers its passes reuse). StreamNet and the
-polygonizer are not tiled yet (WP-D7B), so this mode keeps, as whole grids,
-what they read: the D8 codes and the stream mask (a byte per cell each) and
-the valid and edge bits, 2.25 bytes per cell charged to `--max-memory`. After
-the pipeline, StreamNet adds its label and order grids (6 bytes per cell)
-and its sparse graph (about 60 bytes per stream cell), outside the budget,
-and the tiled mode is limited to 4,294,967,295 cells. Its products are the
-same bytes as in memory. `--mode auto` runs tiled when 64 MiB plus 12 bytes
-per cell plus two COG writers' rows exceeds the budget.
+`--mode tiled` plans PitRemove, D8FlowDir, AreaD8 and Threshold using
+`--max-memory`. Directions, coverage and watershed labels use the spill
+cache in `--scratch-dir`. After Pass E counts the Threshold hits, the planner
+estimates memory for the sparse stream graph and watershed labelling. The
+polygonizer accounts for full-width bands and charges the corner graph as
+it traces the catchment boundaries. These stages can raise their budget to
+`--max-memory-hard`, which defaults to twice the requested cap. Set both
+limits equal to keep a fixed budget. An estimate above the hard limit reports
+the required bytes. The CLI warns on stderr when it raises the budget, and
+the profile and receipt record `memory_budget_raise` with `requested_bytes`,
+`effective_bytes` and `reason`. `--mode auto` uses the requested cap to select
+the execution mode. See the [tiled planner and parity results](../bench/results/wp-d7b-tiled-delineate-2026-12.md).
 
 `bench/delineate_e2e.py` runs the legacy stage (C++ TauDEM under MPI, or the
 separate taudem-rs commands, then fim-commander's Python) and `delineate` on
