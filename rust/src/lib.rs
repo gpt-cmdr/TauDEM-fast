@@ -5,6 +5,7 @@
 pub mod aoi;
 mod area;
 pub mod area_tiled;
+pub mod cog;
 mod d8;
 pub mod d8_tiled;
 mod flood;

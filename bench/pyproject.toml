@@ -24,6 +24,7 @@ polygonize = [
   "rasterio==1.5.2",
   "shapely==2.1.2",
 ]
+cog = ["rio-cogeo>=7.0"]
 
 [tool.uv]
 package = false

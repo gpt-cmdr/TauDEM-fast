@@ -34,6 +34,12 @@ pub struct DualArea {
 }
 
 impl DualArea {
+    /// Whether cell `index` is edge contaminated: its checked area is
+    /// nodata although its unchecked area may not be.
+    pub fn contaminated(&self, index: usize) -> bool {
+        self.state[index] & CONTAMINATED != 0
+    }
+
     /// Applies the propagated contamination flags in place.
     pub fn into_checked(mut self) -> Vec<f32> {
         self.unchecked

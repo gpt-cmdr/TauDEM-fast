@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `pipeline --mode tiled`: the fused tiled pipeline
 //! ([`taudem_rs::pipeline_tiled`]) from a DEM GeoTIFF, with each requested
-//! output written by a background tile writer, within `--max-memory`.
+//! output written by a background tile writer, within `--max-memory`, and
+//! with `--cog-dir` `fim-commander`'s four COG products
+//! ([`taudem_rs::cog`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -9,17 +11,20 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use taudem_rs::area_tiled::AreaOptions;
+use taudem_rs::cog::{self, CogFile, CogProduct, CogTiles};
 use taudem_rs::d8_tiled::SteepSchedule;
 use taudem_rs::pipeline_tiled::{
-    PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, PipelineStats, pipeline_tiled,
-    plan,
+    PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, PipelineStats,
+    pipeline_tiled_in, plan,
 };
 use taudem_rs::threshold::{STREAM_NODATA, threshold};
-use taudem_rs::tiling::{AsyncTileWriter, ExecutionOptions, HaloWindow, TileId, workers};
+use taudem_rs::tiling::{
+    AsyncTileWriter, ExecutionOptions, HaloWindow, Rect, TileCache, TileId, TileSpec, workers,
+};
 use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA, profile};
 use terrio::{RasterDataset, RasterElement};
 
-use crate::io::{P_NODATA, Raster, Result, band_bytes, tile_writer};
+use crate::io::{CogRequest, P_NODATA, Raster, Result, band_bytes, tile_writer};
 
 /// The output flags, in the order outputs are reported.
 const OUTPUTS: [&str; 6] = ["-fel", "-sd8", "-p", "-ad8", "--ad8-nc", "-src"];
@@ -61,6 +66,72 @@ fn writer<T: RasterElement + Default>(
     }))
 }
 
+/// The four COG products of one attempt (a wavefront rerun makes new ones).
+struct Cogs {
+    fel: CogTiles,
+    p: CogTiles,
+    area: CogTiles,
+    edge: CogTiles,
+}
+
+impl Cogs {
+    fn create(
+        request: &CogRequest,
+        header: &RasterDataset,
+        spec: TileSpec,
+        cache: &TileCache,
+        slots: usize,
+    ) -> Result<Self> {
+        let header = cog::cog_header(header);
+        let slots = cog::WriterSlots::new(slots);
+        let tiles = |product: CogProduct, streaming: bool| -> Result<CogTiles> {
+            let path = request.dir.join(product.file_name());
+            let file = CogFile::create(&path, &header)
+                .map_err(|error| format!("writing {}: {error}", path.display()))?;
+            let slots = streaming.then(|| slots.clone());
+            Ok(CogTiles::new(
+                file,
+                spec,
+                cache,
+                product.name(),
+                streaming,
+                slots,
+            )?)
+        };
+        // Filled elevations stream from Pass B, directions from Pass D and
+        // areas from Pass E, each on its own writer thread that overlaps the
+        // following passes; edge contamination, also from Pass E, waits
+        // compressed in the cache and is written last.
+        Ok(Self {
+            fel: tiles(CogProduct::FilledDem, true)?,
+            p: tiles(CogProduct::FlowDirection, true)?,
+            area: tiles(CogProduct::FlowAccumulationSqmi, true)?,
+            edge: tiles(CogProduct::EdgeContamination, false)?,
+        })
+    }
+
+    fn finish(self) -> Result<()> {
+        for (tiles, product) in [
+            (self.fel, CogProduct::FilledDem),
+            (self.p, CogProduct::FlowDirection),
+            (self.area, CogProduct::FlowAccumulationSqmi),
+            (self.edge, CogProduct::EdgeContamination),
+        ] {
+            let span = profile::span(format!("write.cog.{}", product.name()));
+            let start = Instant::now();
+            tiles
+                .finish()
+                .map_err(|error| format!("writing {}: {error}", product.file_name()))?;
+            drop(span);
+            profile::count_named(
+                &format!("write.cog.{}.finish_us", product.name()),
+                start.elapsed().as_micros() as u64,
+            );
+        }
+        Ok(())
+    }
+}
+
 fn finish<T: RasterElement + Default>(output: Option<Output<T>>, name: &str) -> Result<()> {
     if let Some(Output { path, writer }) = output {
         let stats = writer
@@ -76,6 +147,7 @@ pub fn run(
     execution: &ExecutionOptions,
     check_contamination: bool,
     cutoff: f32,
+    cog: Option<&CogRequest>,
 ) -> Result<Run> {
     let start = Instant::now();
     let mut raster = Raster::open(flags["-z"])?;
@@ -103,19 +175,39 @@ pub fn run(
         )
     };
     let mut plan = layout(execution)?;
-    // A striped DEM's halos come from full-width bands the reader keeps.
+    // A striped DEM's halos come from full-width bands the reader keeps, and
+    // a streaming COG writer holds slabs of full rows.
     let (tw, th) = plan.spec.tile_size();
     let bands = band_bytes(&raster, tw, th);
-    if bands > 0 {
+    // Streaming COG writers overlap the passes after theirs; two may write
+    // at once (directions still being written while Pass E's areas start)
+    // when they take at most a quarter of the budget, else one.
+    let writer_bytes = cog::streaming_bytes(width);
+    let cog_slots = if 8 * writer_bytes <= execution.memory_budget() {
+        2
+    } else {
+        1
+    };
+    let cog_bytes = cog.map_or(0, |_| cog_slots * writer_bytes);
+    if bands + cog_bytes > 0 {
         let budget = execution.memory_budget();
         let reduced = ExecutionOptions {
-            max_memory: Some(budget.saturating_sub(bands).max(1 << 20)),
+            max_memory: Some(budget.saturating_sub(bands + cog_bytes).max(1 << 20)),
             ..execution.clone()
         };
         plan = layout(&reduced)?;
         plan.budget = budget;
         plan.reserve_bytes += bands;
+        plan.writer_bytes += cog_bytes;
     }
+    let sqmi_per_cell = match cog {
+        Some(request) => Some(cog::sqmi_per_cell(match request.cell_area_sqft {
+            Some(area) => area,
+            None => cog::cell_area_sqft(raster.header.geo_transform(), &raster.header.crs())
+                .map_err(|error| format!("--cog-dir: {error}; give --cell-area-sqft"))?,
+        })),
+        None => None,
+    };
     report_plan(&plan);
     let mut options = PipelineOptions {
         nodata: raster.nodata(),
@@ -123,6 +215,7 @@ pub fn run(
         has_mask: mask.is_some(),
         area,
         schedule: SteepSchedule::Parallel,
+        row_major: cog.is_some(),
     };
     let header = raster.header.clone();
     let dem = raster.tile_reader()?;
@@ -149,6 +242,10 @@ pub fn run(
         let ad8 = writer::<f32>(flags, "-ad8", &header, &plan, f64::from(SCALAR_NODATA))?;
         let ad8_nc = writer::<f32>(flags, "--ad8-nc", &header, &plan, f64::from(SCALAR_NODATA))?;
         let src = writer::<i16>(flags, "-src", &header, &plan, f64::from(STREAM_NODATA))?;
+        let cache = TileCache::new(execution.cache_config(plan.cache_bytes));
+        let cogs = cog
+            .map(|request| Cogs::create(request, &header, spec, &cache, cog_slots as usize))
+            .transpose()?;
         let fel_sink = fel.as_ref().map(|o| o.writer.sink());
         let sd8_sink = sd8.as_ref().map(|o| o.writer.sink());
         let p_sink = p.as_ref().map(|o| o.writer.sink());
@@ -156,10 +253,28 @@ pub fn run(
         let nc_sink = ad8_nc.as_ref().map(|o| o.writer.sink());
         let src_sink = src.as_ref().map(|o| o.writer.sink());
         let fel_out = |id: TileId, data: &[f32]| {
-            fel_sink
-                .as_ref()
-                .unwrap()
-                .submit_region(spec.rect(id), data)
+            if let Some(sink) = &fel_sink {
+                sink.submit_region(spec.rect(id), data)?;
+            }
+            if let Some(cogs) = &cogs {
+                cogs.fel.submit_map(id, data, cog::filled_value)?;
+            }
+            Ok(())
+        };
+        let directions_out = |id: TileId, data: &[u8]| {
+            let cogs = cogs.as_ref().expect("COG products");
+            cogs.p.submit_map(id, data, cog::direction_value)
+        };
+        let edge_out = |id: TileId, _: Rect, checked: &[f32], valid: &[u8]| {
+            let cogs = cogs.as_ref().expect("COG products");
+            cogs.edge.submit_with(id, |values| {
+                values.extend(
+                    valid
+                        .iter()
+                        .zip(checked)
+                        .map(|(&valid, &area)| cog::edge_value(valid != 0, area)),
+                );
+            })
         };
         let sd8_out = |id: TileId, data: &[f32]| {
             sd8_sink
@@ -188,9 +303,13 @@ pub fn run(
             codes.lock().unwrap_or_else(|p| p.into_inner()).push(buffer);
             result
         };
-        let ad8_out = |_: TileId, rect, data: &[f32]| {
+        let ad8_out = |id: TileId, rect, data: &[f32]| {
             if let Some(sink) = &ad8_sink {
                 sink.submit_region(rect, data)?;
+            }
+            if let (Some(cogs), Some(factor)) = (&cogs, sqmi_per_cell) {
+                cogs.area
+                    .submit_map(id, data, |area| cog::accumulation_value(area, factor))?;
             }
             if let Some(sink) = &src_sink {
                 let mut buffer = codes
@@ -208,21 +327,17 @@ pub fn run(
         };
         let ad8_nc_out =
             |_: TileId, rect, data: &[f32]| nc_sink.as_ref().unwrap().submit_region(rect, data);
+        let with_cogs = cogs.is_some();
         let sinks = PipelineSinks {
-            fel: fel.is_some().then_some(&fel_out as _),
+            fel: (fel.is_some() || with_cogs).then_some(&fel_out as _),
             sd8: sd8.is_some().then_some(&sd8_out as _),
             p: p.is_some().then_some(&p_out as _),
-            ad8: (ad8.is_some() || src.is_some()).then_some(&ad8_out as _),
+            ad8: (ad8.is_some() || src.is_some() || with_cogs).then_some(&ad8_out as _),
             ad8_nc: ad8_nc.is_some().then_some(&ad8_nc_out as _),
+            directions: with_cogs.then_some(&directions_out as _),
+            edge: with_cogs.then_some(&edge_out as _),
         };
-        let outcome = pipeline_tiled(
-            &plan,
-            &options,
-            &spacing,
-            execution.cache_config(plan.cache_bytes),
-            &read,
-            &sinks,
-        )?;
+        let outcome = pipeline_tiled_in(&plan, &options, &spacing, &cache, &read, &sinks)?;
         drop((fel_sink, sd8_sink, p_sink, ad8_sink, nc_sink, src_sink));
         match outcome {
             PipelineOutcome::Done(stats) => {
@@ -233,11 +348,14 @@ pub fn run(
                 finish(ad8, "ad8")?;
                 finish(ad8_nc, "ad8_nc")?;
                 finish(src, "src")?;
+                if let Some(cogs) = cogs {
+                    cogs.finish()?;
+                }
                 break (stats, finishing.elapsed());
             }
             PipelineOutcome::CrossingDetected => {
                 // Abandon every output and apply the crossing rule exactly.
-                drop((fel, sd8, p, ad8, ad8_nc, src));
+                drop((fel, sd8, p, ad8, ad8_nc, src, cogs));
                 profile::count("pipeline.wavefront_restarts", 1);
                 println!("Pipeline: crossing candidate found; rerunning in wavefront order");
                 options.schedule = SteepSchedule::Wavefront;

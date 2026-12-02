@@ -165,6 +165,43 @@ labels each); the output never depends on it. `--mode`, `--max-memory` and
 `taudem-rs polygonize` on the same inputs and applies the canonical gate
 (see `bench/README.md`).
 
+## COG products for fim-commander
+
+`pipeline --cog-dir DIR` also writes the four Float32 Cloud Optimized
+GeoTIFFs that `fim-commander`'s `taudem-delineate` stage writes with
+rasterio (`write_delineation_artifacts` in `methods/rog/delineate.py`):
+`filled_dem.tif`, `flow_direction.tif` (D8 codes 1..8),
+`flow_accumulation_sqmi.tif` (the primary area, checked unless `-nc`, in
+square miles) and `edge_contamination.tif` (1 where the DEM is valid and
+the checked area is nodata, 0 elsewhere on the DEM). Nodata is -9999 in
+all four. The square miles per cell are `|a * e| * (metres per unit /
+0.3048)^2 / 5280^2` from the geotransform and the projected CRS's linear
+unit, as `delineate.py` computes them; `--cell-area-sqft` overrides the
+cell area. The area is multiplied in double precision and rounded once to
+Float32, as NumPy computes `accumulation_sqmi` on a masked array.
+
+The files follow GDAL's COG defaults, which rasterio's `driver="COG"`
+uses: LZW without a predictor, 512 x 512 tiles, overviews by halving down
+to one tile with GDAL's default resampling, BigTIFF only when needed,
+`AREA_OR_POINT=Area`. Pixel values and nodata masks equal rasterio's
+(1.5.2 with GDAL 3.12.2) at full resolution and at every overview level
+on Spring Creek, and the files pass rio-cogeo's and GDAL 3.13's COG
+validators; only their sizes differ by under 2% (terrio's LZW encoder);
+`bench/cog_compare.py` compares them. The `cog` library module
+(`taudem_rs::cog`) holds the conversions, `CogFile` (rows from the top)
+and `CogTiles` (tiles in any order), for the fused `delineate` command.
+
+In memory each product is written from the whole grids in 512-row slabs
+(the filled grid before flat routing reuses it; a bit per cell keeps the
+DEM's valid cells for edge contamination). Tiled, Pass B and Pass E run
+in row-major order, filled elevations stream from Pass B, directions
+from Pass D and areas from Pass E, each COG on a background writer thread
+that overlaps the following passes; edge contamination waits compressed
+in the tile cache and is written last. A writer holds about eight 512-row
+slabs of the raster (0.5 GiB at 36,000 columns), charged to
+`--max-memory`; two write at once when that fits in a quarter of the
+budget. Tiled and in-memory COGs are byte for byte identical.
+
 ## Memory and threads
 
 Every stage runs on all `RAYON_NUM_THREADS` workers, and the results do not

@@ -117,6 +117,7 @@ fn fused(
         sd8: outputs.then_some(&sd8_sink as _),
         p: outputs.then_some(&p_sink as _),
         ad8: Some(&ad8_sink),
+        ..Default::default()
     };
     let options = PipelineOptions {
         nodata: f.nodata,
@@ -124,6 +125,7 @@ fn fused(
         has_mask: f.mask.is_some(),
         area: AreaOptions::new(f.check_contamination),
         schedule,
+        row_major: false,
     };
     let cache = CacheConfig::new(plan.cache_bytes, Some(env!("CARGO_TARGET_TMPDIR").into()));
     match pipeline_tiled(plan, &options, &[f.spacing], cache, &read, &sinks).unwrap() {

@@ -24,6 +24,17 @@
 //! writes `p`, stores the tile's codes and their perimeter. All tile loops
 //! run on plain worker threads ([`workers`]).
 //!
+//! # Ordered sinks
+//!
+//! Streaming writers that need rows from the top (the Cloud Optimized
+//! GeoTIFFs of [`crate::cog`]) set [`PipelineOptions::row_major`]: Pass B
+//! (under the parallel schedule) and Pass E then start tiles in row-major
+//! order, so tiles reach `fel`, `ad8` and `ad8_nc` about one row of tiles
+//! at a time. [`PipelineSinks::directions`] receives each tile's final
+//! directions in Pass D, which runs in row-major order (`p` gets them in B
+//! or C in any order), and [`PipelineSinks::edge`] each tile's checked area
+//! with the DEM's valid cells in Pass E.
+//!
 //! # Memory
 //!
 //! [`plan`] splits `--max-memory` into a process reserve, the perimeter
@@ -56,8 +67,8 @@ use crate::area_tiled::{
 use crate::d8_tiled::{D8Outcome, D8TileStats, SteepSchedule, TileOutput, TiledD8};
 use crate::pitremove_tiled::{EmitOrder, PitRemovePlan, PitRemoveStats};
 use crate::tiling::{
-    BorderTable, CacheConfig, Error, ExecutionOptions, HaloWindow, Result, StoreOptions, TileCache,
-    TileId, TileSpec, TileStats, auto_tile_size, workers,
+    BorderTable, CacheConfig, Error, ExecutionOptions, HaloWindow, Rect, Result, StoreOptions,
+    TileCache, TileId, TileSpec, TileStats, auto_tile_size, workers,
 };
 use crate::{DIRECTION_NODATA, FEL_NODATA, MAX_TILE, profile};
 
@@ -297,7 +308,16 @@ pub struct PipelineOptions {
     pub has_mask: bool,
     pub area: AreaOptions,
     pub schedule: SteepSchedule,
+    /// Start Pass B (parallel schedule) and Pass E in row-major order rather
+    /// than in reverse, for sinks that stream rows from the top. The reverse
+    /// orders reuse the tiles the cache still holds uncompressed.
+    pub row_major: bool,
 }
+
+/// A tile's checked area (nodata where contaminated or invalid) and, per
+/// core cell, whether the DEM is valid there (nonzero); both row-major
+/// over the tile's core rectangle.
+pub type EdgeSink<'a> = dyn Fn(TileId, Rect, &[f32], &[u8]) -> Result<()> + Sync + 'a;
 
 /// Where the outputs go; a missing sink skips that output (AreaD8 still
 /// runs, as the in-memory pipeline computes it without `-ad8`).
@@ -307,8 +327,16 @@ pub struct PipelineSinks<'a> {
     pub sd8: Option<&'a TileOutput<'a, f32>>,
     /// Final directions, row-major cores, 255 for nodata.
     pub p: Option<&'a TileOutput<'a, u8>>,
+    /// The primary area: checked unless [`AreaOptions::check_contamination`]
+    /// is off.
     pub ad8: Option<&'a AreaSink<'a>>,
     pub ad8_nc: Option<&'a AreaSink<'a>>,
+    /// Final directions again, in Pass D (row-major order), from the cache.
+    pub directions: Option<&'a TileOutput<'a, u8>>,
+    /// Edge contamination's inputs, in Pass E: the checked area, computed
+    /// even when the primary area is unchecked, and the DEM's valid cells,
+    /// which Pass B keeps compressed in the cache.
+    pub edge: Option<&'a EdgeSink<'a>>,
 }
 
 /// One pass of a fused run: its wall time and what went through the cache.
@@ -490,9 +518,22 @@ pub fn pipeline_tiled(
     read: &ReadDem<'_>,
     sinks: &PipelineSinks<'_>,
 ) -> Result<PipelineOutcome> {
+    pipeline_tiled_in(plan, options, spacing, &TileCache::new(cache), read, sinks)
+}
+
+/// [`pipeline_tiled`] with a cache the caller made, so that sinks can keep
+/// tiles in it under the same budget (as [`crate::cog::CogTiles`] does).
+pub fn pipeline_tiled_in(
+    plan: &PipelinePlan,
+    options: &PipelineOptions,
+    spacing: &[(f64, f64)],
+    cache: &TileCache,
+    read: &ReadDem<'_>,
+    sinks: &PipelineSinks<'_>,
+) -> Result<PipelineOutcome> {
     let spec = plan.spec;
     let workers = plan.workers;
-    let cache = TileCache::new(cache);
+    let cache = cache.clone();
     let mut passes = Passes::new(&cache);
 
     // Pass A: the only read of the DEM.
@@ -520,13 +561,38 @@ pub fn pipeline_tiled(
     };
     let slopes: Mutex<Vec<Vec<f32>>> = Mutex::new(Vec::new());
     let order = match options.schedule {
+        SteepSchedule::Parallel if options.row_major => EmitOrder::RowMajor,
         SteepSchedule::Parallel => EmitOrder::Reverse,
         SteepSchedule::Wavefront => EmitOrder::Wavefront,
     };
+    // The DEM's valid cells for edge contamination, compressed at once:
+    // they are read again only in Pass E.
+    let valid = sinks.edge.map(|_| {
+        cache.store::<u8>(
+            "pipeline.valid",
+            StoreOptions {
+                initial: crate::tiling::Tier::Compressed,
+                ..StoreOptions::default()
+            },
+        )
+    });
+    let masks: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
     let pitremove = passes.run("pass_b", || {
         solved.emit_in(order, |tile| {
             if let Some(fel) = sinks.fel {
                 fel(tile.id, tile.core)?;
+            }
+            if let Some(valid) = &valid {
+                let mut mask = masks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .pop()
+                    .unwrap_or_default();
+                mask.clear();
+                mask.extend(tile.core.iter().map(|&z| u8::from(z != FEL_NODATA)));
+                let stored = valid.put(tile.id, &mask);
+                masks.lock().unwrap_or_else(|p| p.into_inner()).push(mask);
+                stored?;
             }
             if d8.crossing_detected() {
                 // The run will be discarded; skip the rest of the work.
@@ -550,7 +616,7 @@ pub fn pipeline_tiled(
             Ok(())
         })
     })?;
-    drop(slopes);
+    drop((slopes, masks));
 
     // Pass C: flats across tiles.
     let d8_stats = match passes.run("pass_c", || d8.finish(&deliver))? {
@@ -561,18 +627,31 @@ pub fn pipeline_tiled(
     // Pass D: AreaD8 Pass 1 and the perimeter solve.
     let count = spec.tile_count();
     let mut area = options.area;
-    if sinks.ad8_nc.is_some() && sinks.ad8.is_none() {
+    if sinks.ad8_nc.is_some() && sinks.ad8.is_none() && sinks.edge.is_none() {
         area.check_contamination = false;
     }
-    let tiles = AreaTiles::new(spec, area.with_dual_output(sinks.ad8_nc.is_some()))?;
+    // Edge contamination needs the checked area. When the primary area is
+    // unchecked, both come from one dual accumulation.
+    let primary_unchecked = !area.check_contamination;
+    if sinks.edge.is_some() {
+        area.check_contamination = true;
+    }
+    let dual = area.check_contamination
+        && (sinks.ad8_nc.is_some() || (sinks.edge.is_some() && primary_unchecked));
+    let tiles = AreaTiles::new(spec, area.with_dual_output(dual))?;
     let stored = StoredDirections::new(&codes, &code_borders, false);
-    let mut buffers: Vec<(Vec<u8>, AreaScratch)> = (0..workers.min(count))
-        .map(|_| (Vec::new(), AreaScratch::new()))
+    let mut buffers: Vec<(Vec<u8>, AreaScratch, Vec<u8>)> = (0..workers.min(count))
+        .map(|_| (Vec::new(), AreaScratch::new(), Vec::new()))
         .collect();
     passes.run("pass_d", || {
-        workers::run_with(&mut buffers, count, |(dir, scratch), index| {
+        workers::run_with(&mut buffers, count, |(dir, scratch, core), index| {
             let id = spec.id_at(index);
-            stored.read_halo(id, &spec.halo_window(id), dir)?;
+            let halo = spec.halo_window(id);
+            stored.read_halo(id, &halo, dir)?;
+            if let Some(sink) = sinks.directions {
+                halo.core_from_buffer(dir, core)?;
+                sink(id, core)?;
+            }
             tiles.pass1(id, dir, scratch)
         })
     })?;
@@ -581,12 +660,52 @@ pub fn pipeline_tiled(
     // Pass E: final areas, in reverse of Pass D's order (see the module
     // documentation), each tile's codes dropped after their last use.
     let last = StoredDirections::new(&codes, &code_borders, true);
+    // The checked area goes to the edge sink, with the tile's valid cells,
+    // and to the primary sink unless that is unchecked.
+    let checked = |id: TileId, rect: Rect, data: &[f32]| -> Result<()> {
+        if let (Some(sink), Some(valid)) = (sinks.edge, &valid) {
+            let mask = valid
+                .take(id)?
+                .ok_or_else(|| Error::Invalid(format!("no valid cells kept for {id:?}")))?;
+            sink(id, rect, data, &mask)?;
+        }
+        match sinks.ad8 {
+            Some(sink) if !primary_unchecked => sink(id, rect, data),
+            _ => Ok(()),
+        }
+    };
+    let unchecked = |id: TileId, rect: Rect, data: &[f32]| -> Result<()> {
+        if primary_unchecked && let Some(sink) = sinks.ad8 {
+            sink(id, rect, data)?;
+        }
+        match sinks.ad8_nc {
+            Some(sink) => sink(id, rect, data),
+            None => Ok(()),
+        }
+    };
+    let (primary, secondary): (Option<&AreaSink<'_>>, Option<&AreaSink<'_>>) =
+        if !area.check_contamination {
+            // One unchecked accumulation feeds both of its sinks.
+            let any = sinks.ad8.is_some() || sinks.ad8_nc.is_some();
+            (any.then_some(&unchecked as _), None)
+        } else {
+            let wants_checked = sinks.edge.is_some() || (sinks.ad8.is_some() && !primary_unchecked);
+            (
+                wants_checked.then_some(&checked as _),
+                dual.then_some(&unchecked as _),
+            )
+        };
     let area_cells = passes.run("pass_e", || {
-        workers::run_with(&mut buffers, count, |(dir, scratch), index| {
-            let id = spec.id_at(count - 1 - index);
+        workers::run_with(&mut buffers, count, |(dir, scratch, _), index| {
+            let index = if options.row_major {
+                index
+            } else {
+                count - 1 - index
+            };
+            let id = spec.id_at(index);
             let halo = spec.halo_window(id);
             last.read_halo(id, &halo, dir)?;
-            solved_area.emit(id, dir, scratch, sinks.ad8, sinks.ad8_nc)
+            solved_area.emit(id, dir, scratch, primary, secondary)
         })
     })?;
     let stats = PipelineStats {

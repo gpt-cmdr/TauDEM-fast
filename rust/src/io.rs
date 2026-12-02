@@ -14,6 +14,16 @@ use terrio::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// `--cog-dir` and `--cell-area-sqft`: where `pipeline` writes the four
+/// COG products of [`taudem_rs::cog`], and the cell area that converts
+/// areas to square miles (by default from the geotransform and the CRS's
+/// linear unit).
+#[derive(Clone, Debug)]
+pub struct CogRequest {
+    pub dir: std::path::PathBuf,
+    pub cell_area_sqft: Option<f64>,
+}
+
 pub const P_NODATA: i16 = i16::MIN;
 const STRIPE_BYTES: usize = 8 * 1024 * 1024;
 const TILE: usize = 256;

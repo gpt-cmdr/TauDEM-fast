@@ -15,8 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use io::{Product, Raster, Result, write};
+use io::{CogRequest, Product, Raster, Result, write};
+use rayon::prelude::*;
 use taudem_rs::area_tiled::{AreaOptions, Arithmetic};
+use taudem_rs::cog::{self, CogFile, CogProduct};
 use taudem_rs::pitremove_tiled::PitRemovePlan;
 use taudem_rs::profile::{self, CountingAlloc};
 use taudem_rs::threshold::{STREAM_NODATA, threshold};
@@ -40,6 +42,7 @@ taudem-rs streamnet  -fel FILLED -p DIRECTIONS -ad8 AREA -src STREAMS
 taudem-rs pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 AREA]
                          [-4] [-depmask MASK] [-nc | --ad8-nc UNCHECKED]
                          [-src STREAMS [-thresh VALUE]]
+                         [--cog-dir DIR [--cell-area-sqft SQFT]]
 Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
 
@@ -47,7 +50,12 @@ Raster inputs and outputs are GeoTIFFs. Pipeline computes area even without
 output paths. -nc disables edge-contamination checks. --ad8-nc writes
 unchecked area alongside the default checked -ad8 using one accumulation.
 Pipeline thresholds its primary area (checked unless -nc). Cutoff defaults
-to 100. Threshold -mask includes cells where the raw mask sample is >= 0.
+to 100. Pipeline --cog-dir also writes fim-commander's Float32 COGs there
+(nodata -9999): filled_dem.tif, flow_direction.tif,
+flow_accumulation_sqmi.tif (the primary area in square miles) and
+edge_contamination.tif (1 where the checked area is nodata on the DEM).
+The cell area comes from the geotransform and the CRS's linear unit unless
+--cell-area-sqft gives it. Threshold -mask includes cells where the raw mask sample is >= 0.
 --profile-json writes phase timings, counters and memory use as JSON.
 --mode tiled runs out of core within --max-memory; auto (the default) runs
 tiled when the in-memory estimate exceeds the budget or the raster exceeds
@@ -107,8 +115,18 @@ fn run(args: Vec<String>) -> Result<()> {
         "pipeline" => (
             &["-z"],
             &[
-                "-fel", "-p", "-sd8", "-ad8", "-4", "-depmask", "-nc", "--ad8-nc", "-src",
+                "-fel",
+                "-p",
+                "-sd8",
+                "-ad8",
+                "-4",
+                "-depmask",
+                "-nc",
+                "--ad8-nc",
+                "-src",
                 "-thresh",
+                "--cog-dir",
+                "--cell-area-sqft",
             ],
         ),
         _ => return Err(format!("unknown subcommand {command}\n{HELP}").into()),
@@ -142,7 +160,12 @@ fn run(args: Vec<String>) -> Result<()> {
                 .ok_or_else(|| {
                     let what = if matches!(
                         flag,
-                        "--mode" | "--max-memory" | "--tile-size" | "-thresh" | "--emulate-ranks"
+                        "--mode"
+                            | "--max-memory"
+                            | "--tile-size"
+                            | "-thresh"
+                            | "--emulate-ranks"
+                            | "--cell-area-sqft"
                     ) {
                         "value"
                     } else {
@@ -172,6 +195,29 @@ fn run(args: Vec<String>) -> Result<()> {
     if command == "pipeline" && options.contains_key("-thresh") && !options.contains_key("-src") {
         return Err("pipeline -thresh requires -src".into());
     }
+    if options.contains_key("--cell-area-sqft") && !options.contains_key("--cog-dir") {
+        return Err("--cell-area-sqft requires --cog-dir".into());
+    }
+    let cog_request = options
+        .get("--cog-dir")
+        .map(|dir| -> Result<CogRequest> {
+            let cell_area_sqft = options
+                .get("--cell-area-sqft")
+                .map(|value| {
+                    value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|area| area.is_finite() && *area > 0.0)
+                        .ok_or_else(|| format!("invalid --cell-area-sqft value {value:?}"))
+                })
+                .transpose()?;
+            std::fs::create_dir_all(dir).map_err(|error| format!("creating {dir}: {error}"))?;
+            Ok(CogRequest {
+                dir: dir.into(),
+                cell_area_sqft,
+            })
+        })
+        .transpose()?;
     // Thresholdmn.cpp reads the cutoff with sscanf("%f"), and Threshold.cpp
     // compares that float directly with each float32 SSA sample.
     let cutoff = options
@@ -203,11 +249,101 @@ fn run(args: Vec<String>) -> Result<()> {
         Ok::<(), Box<dyn std::error::Error>>(())
     };
 
-    let write_area = |timings: &mut Timings, raster: &Raster, grid: Grid, direction: &[u8]| {
+    // An in-memory COG product, filled from whole grids in 512-row slabs.
+    let write_cog = |timing: &mut Timings,
+                     raster: &Raster,
+                     product: CogProduct,
+                     fill: &dyn Fn(std::ops::Range<usize>, &mut [f32])|
+     -> Result<()> {
+        let Some(request) = &cog_request else {
+            return Ok(());
+        };
+        let _span = profile::span(format!("write.cog.{}", product.name()));
+        let start = Instant::now();
+        let path = request.dir.join(product.file_name());
+        let header = cog::cog_header(&raster.header);
+        let width = header.raster.cols;
+        CogFile::create(&path, &header)
+            .and_then(|mut file| {
+                file.write_with(|row, slab| fill(row * width..row * width + slab.len(), slab))?;
+                file.finish()
+            })
+            .map_err(|error| format!("writing {}: {error}", path.display()))?;
+        timing.write += start.elapsed();
+        Ok(())
+    };
+    // The square miles per cell of flow_accumulation_sqmi.
+    let sqmi_per_cell = |raster: &Raster| -> Result<f64> {
+        let request = cog_request.as_ref().expect("--cog-dir");
+        Ok(cog::sqmi_per_cell(match request.cell_area_sqft {
+            Some(area) => area,
+            None => cog::cell_area_sqft(raster.header.geo_transform(), &raster.header.crs())
+                .map_err(|error| format!("--cog-dir: {error}; give --cell-area-sqft"))?,
+        }))
+    };
+    // The areas' COG products: the primary area in square miles, and edge
+    // contamination from the DEM's valid cells (`valid`, one bit per cell)
+    // and the checked area (nodata where `checked_nodata`).
+    let write_area_cogs = |timings: &mut Timings,
+                           raster: &Raster,
+                           primary: &[f32],
+                           valid: &[u64],
+                           checked_nodata: &(dyn Fn(usize) -> bool + Sync)|
+     -> Result<()> {
+        let factor = sqmi_per_cell(raster)?;
+        write_cog(
+            timings,
+            raster,
+            CogProduct::FlowAccumulationSqmi,
+            &|cells, slab| {
+                for (out, &area) in slab.iter_mut().zip(&primary[cells]) {
+                    *out = cog::accumulation_value(area, factor);
+                }
+            },
+        )?;
+        write_cog(
+            timings,
+            raster,
+            CogProduct::EdgeContamination,
+            &|cells, slab| {
+                for (out, cell) in slab.iter_mut().zip(cells) {
+                    let is_valid = valid[cell / 64] >> (cell % 64) & 1 == 1;
+                    *out = cog::edge_value(
+                        is_valid,
+                        if checked_nodata(cell) {
+                            SCALAR_NODATA
+                        } else {
+                            0.0
+                        },
+                    );
+                }
+            },
+        )
+    };
+
+    let write_area = |timings: &mut Timings,
+                      raster: &Raster,
+                      grid: Grid,
+                      direction: &[u8],
+                      valid: Option<&[u64]>| {
         let start = Instant::now();
         let span = profile::span("aread8");
-        let wants_primary = options.contains_key("-ad8") || options.contains_key("-src");
-        let area = if nc_path.is_some() && wants_primary {
+        let wants_primary =
+            options.contains_key("-ad8") || options.contains_key("-src") || cog_request.is_some();
+        // With -nc the primary area is unchecked, but edge contamination
+        // still needs the checked one: accumulate once for both.
+        let unchecked_primary_cogs = cog_request.is_some() && !check_contamination;
+        let area = if unchecked_primary_cogs {
+            let both = area_d8_dual(grid, direction);
+            drop(span);
+            timings.stage("AreaD8", start);
+            let valid = valid.expect("valid cells kept for COGs");
+            let unchecked = &both.unchecked;
+            write_area_cogs(timings, raster, unchecked, valid, &|cell| {
+                unchecked[cell] == SCALAR_NODATA || both.contaminated(cell)
+            })?;
+            both.unchecked
+        } else if nc_path.is_some() && wants_primary {
             let both = area_d8_dual(grid, direction);
             drop(span);
             timings.stage("AreaD8", start);
@@ -235,6 +371,12 @@ fn run(args: Vec<String>) -> Result<()> {
             )?;
             area
         };
+        if cog_request.is_some() && !unchecked_primary_cogs {
+            let valid = valid.expect("valid cells kept for COGs");
+            write_area_cogs(timings, raster, &area, valid, &|cell| {
+                area[cell] == SCALAR_NODATA
+            })?;
+        }
         output(
             timings,
             raster,
@@ -310,7 +452,13 @@ fn run(args: Vec<String>) -> Result<()> {
             )?;
         }
     } else if tiled && command == "pipeline" {
-        let run = tiled_pipeline::run(&options, &execution, check_contamination, cutoff)?;
+        let run = tiled_pipeline::run(
+            &options,
+            &execution,
+            check_contamination,
+            cutoff,
+            cog_request.as_ref(),
+        )?;
         cells = run.cells;
         timings.read = run.open + run.read;
         timings.write = run.write;
@@ -349,9 +497,10 @@ fn run(args: Vec<String>) -> Result<()> {
         let direction = raster.directions()?;
         drop(reading);
         timings.read = total.elapsed();
-        write_area(&mut timings, &raster, grid, &direction)?;
+        write_area(&mut timings, &raster, grid, &direction, None)?;
     } else {
         let fill = command != "d8flowdir";
+        let mut valid: Vec<u64> = Vec::new();
         let reading = profile::span("read");
         let mut raster = Raster::open(options[if fill { "-z" } else { "-fel" }])?;
         let (width, height) = raster.dimensions();
@@ -393,6 +542,32 @@ fn run(args: Vec<String>) -> Result<()> {
                     "-fel",
                     Product::Float(&elevations, FEL_NODATA),
                 )?;
+                if cog_request.is_some() {
+                    let elevations = &elevations;
+                    write_cog(
+                        &mut timings,
+                        &raster,
+                        CogProduct::FilledDem,
+                        &|cells, slab| {
+                            for (out, &z) in slab.iter_mut().zip(&elevations[cells]) {
+                                *out = cog::filled_value(z);
+                            }
+                        },
+                    )?;
+                    // The DEM's valid cells, for edge contamination: the
+                    // filled grid becomes flat scratch below.
+                    let start = Instant::now();
+                    valid = elevations
+                        .par_chunks(64)
+                        .map(|cells| {
+                            cells
+                                .iter()
+                                .enumerate()
+                                .fold(0u64, |bits, (i, &z)| bits | u64::from(z != FEL_NODATA) << i)
+                        })
+                        .collect();
+                    timings.add("COG valid cells", start.elapsed());
+                }
             }
             if command != "pitremove" {
                 let start = Instant::now();
@@ -425,7 +600,18 @@ fn run(args: Vec<String>) -> Result<()> {
                 timings.add("D8FlowDir", compute);
                 output(&mut timings, &raster, "-p", Product::Direction(&direction))?;
                 if command == "pipeline" {
-                    write_area(&mut timings, &raster, grid, &direction)?;
+                    write_cog(
+                        &mut timings,
+                        &raster,
+                        CogProduct::FlowDirection,
+                        &|cells, slab| {
+                            for (out, &code) in slab.iter_mut().zip(&direction[cells]) {
+                                *out = cog::direction_value(code);
+                            }
+                        },
+                    )?;
+                    let valid = cog_request.is_some().then_some(valid.as_slice());
+                    write_area(&mut timings, &raster, grid, &direction, valid)?;
                 }
             }
         }
