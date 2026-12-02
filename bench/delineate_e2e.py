@@ -279,7 +279,12 @@ def aoi_paths(root: Path, dem: Path):
 
 
 def stage_table(receipt: dict) -> str:
-    rows = [f"| {s['stage']} | {s['seconds']:.3f} | {s['heap_peak_bytes'] / 2**20:.0f} |" for s in receipt["stages"]]
+    def heap(s: dict) -> str:
+        if s.get("background"):
+            return "(background write)"
+        return f"{s.get('heap_peak_bytes', 0) / 2**20:.0f}"
+
+    rows = [f"| {s['stage']} | {s['seconds']:.3f} | {heap(s)} |" for s in receipt["stages"]]
     return "| stage | s | heap peak MiB |\n|---|---:|---:|\n" + "\n".join(rows)
 
 

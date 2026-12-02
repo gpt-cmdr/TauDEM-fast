@@ -227,7 +227,8 @@ and passes arrays between the stages, and writes into `--out` what
 `qa.json` (those of `polygonize`).
 
 * `--stream-area-sqmi` converts the area to cells as `execute_taudem` and
-  `build_taudem_commands` do: `spacing = |a| * (metres_per_unit / 0.3048)`,
+  `build_taudem_commands` do (with rasterio's US survey foot,
+  0.30480060960121924 m, where the WKT has it rounded): `spacing = |a| * (metres_per_unit / 0.3048)`,
   `threshold = sqmi * 5280^2 / spacing^2` in double precision, formatted with
   `format(threshold, ".17g")` and read as Float32 like TauDEM's Threshold.
   `--thresh` gives the cell count directly.
@@ -258,19 +259,24 @@ and passes arrays between the stages, and writes into `--out` what
   since D8 still defines the streams and catchments.
 
 In memory, the stages run in order and each whole grid is dropped after its
-last consumer. Each product is written on its own thread while the next
-stage computes (terrio's COG writer builds overviews on its calling
-thread), and StreamNet and the polygonizer run while the area products are
-written. StreamNet needs the filled elevations only at stream cells, which
+last consumer. The products are written one after another on a background
+thread while the next stage computes (terrio's COG writer builds overviews
+on its calling thread), and StreamNet and the polygonizer run while the
+area products are written. Writing them all at once was faster on Spring
+Creek but twice as slow on ELC, where the writers competed for the thread
+pool and memory bandwidth. StreamNet needs the filled elevations only at stream cells, which
 are known after AreaD8, so the filled grid is kept LZ4-compressed in 64-row
 bands (about 1.2 bytes per cell on Spring Creek) while flat routing reuses
-it as scratch. The run peaks at about 11 bytes per cell plus the COG writers'
-row buffers: Spring Creek (55.5 million cells) at 0.6 GiB.
+it as scratch. The run peaks at about 11 to 12 bytes per cell plus the
+COG writers' row buffers: ELC (1.14 billion cells) at 12.5 GiB, Spring
+Creek (55.5 million cells) at 0.86 GiB.
 
 `--mode tiled` runs PitRemove, D8FlowDir, the dual AreaD8 and Threshold in
 the fused tiled pipeline within `--max-memory`, and writes the COGs and
-native rasters from its tiles; filled tiles wait compressed in the tile
-cache until Pass E has found the tile's stream cells. StreamNet and the
+native rasters from its tiles; filled tiles wait compressed, in a store of
+their own that spills to `--scratch-dir` beyond 64 MiB, until Pass E has
+found the tile's stream cells (in the pipeline's cache they crowded out the
+layers its passes reuse). StreamNet and the
 polygonizer are not tiled yet (WP-D7B), so this mode keeps, as whole grids,
 what they read: the D8 codes and the stream mask (a byte per cell each) and
 the valid and edge bits, 2.25 bytes per cell charged to `--max-memory`. After
@@ -278,7 +284,7 @@ the pipeline, StreamNet adds its label and order grids (6 bytes per cell)
 and its sparse graph (about 60 bytes per stream cell), outside the budget,
 and the tiled mode is limited to 4,294,967,295 cells. Its products are the
 same bytes as in memory. `--mode auto` runs tiled when 64 MiB plus 12 bytes
-per cell exceeds the budget.
+per cell plus two COG writers' rows exceeds the budget.
 
 `bench/delineate_e2e.py` runs the legacy stage (C++ TauDEM under MPI, or the
 separate taudem-rs commands, then fim-commander's Python) and `delineate` on
