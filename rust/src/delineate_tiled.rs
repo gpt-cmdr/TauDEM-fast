@@ -114,9 +114,10 @@ pub(crate) fn run(
     let bands = band_bytes(&raster, tw, th);
     let writer_bytes = cog::streaming_bytes(width);
     let budget = execution.memory_budget();
+    let cog_slots = if 8 * writer_bytes <= budget { 2 } else { 1 };
     let max_samples = (budget / 2 / STREAM_BYTES_PER_SAMPLE) as usize;
     let resident = 64 * max_samples as u64;
-    let reserve = bands + writer_bytes + resident;
+    let reserve = bands + cog_slots * writer_bytes + resident;
     let reduced = ExecutionOptions {
         max_memory: Some(
             budget
@@ -130,7 +131,7 @@ pub(crate) fn run(
     let bands = band_bytes(&raster, tw, th);
     plan.budget = budget;
     plan.reserve_bytes += bands + resident;
-    plan.writer_bytes += writer_bytes;
+    plan.writer_bytes += cog_slots * writer_bytes;
     if plan.reserve_bytes
         + plan.perimeter_bytes
         + plan.writer_bytes
@@ -207,9 +208,7 @@ pub(crate) fn run(
             f64::from(STREAM_NODATA),
         )?;
         let cache = TileCache::new(execution.cache_config(plan.cache_bytes));
-        // One active writer gives Terrio's tile compression pool the full
-        // machine once the pipeline is done and bounds its row buffers.
-        let cogs = Cogs::create(&cog_request, &header, spec, &cache, 1)?;
+        let cogs = Cogs::create(&cog_request, &header, spec, &cache, cog_slots as usize)?;
         let store_options = StoreOptions {
             initial: Tier::Compressed,
             ..StoreOptions::default()
@@ -250,6 +249,8 @@ pub(crate) fn run(
                 .unwrap_or_else(|p| p.into_inner())
                 .push(buffer);
         };
+        let directions_sink =
+            |id: TileId, data: &[u8]| cogs.p.submit_map(id, data, cog::direction_value);
         let p_sink = |id: TileId, data: &[u8]| {
             let rect = spec.rect(id);
             if let Some(out) = &p_out {
@@ -258,10 +259,13 @@ pub(crate) fn run(
                 give_back(codes);
                 result?;
             }
+            // A second slot can write final directions while later flats
+            // resolve. With one slot, stage the directions in Pass D.
+            if cog_slots == 2 {
+                directions_sink(id, data)?;
+            }
             Ok(())
         };
-        let directions_sink =
-            |id: TileId, data: &[u8]| cogs.p.submit_map(id, data, cog::direction_value);
         // The primary area: COG, natives, Threshold and StreamNet's samples.
         let ad8_sink = |id: TileId, rect: Rect, data: &[f32]| {
             cogs.area
@@ -349,7 +353,7 @@ pub(crate) fn run(
             p: Some(&p_sink),
             ad8: Some(&ad8_sink),
             ad8_nc: None,
-            directions: Some(&directions_sink),
+            directions: (cog_slots == 1).then_some(&directions_sink as _),
             edge: Some(&edge_sink),
         };
         let outcome = pipeline_tiled_in_with_codes(
