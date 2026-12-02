@@ -1,6 +1,6 @@
 # WP-D3 catchment polygons, GeoParquet and coverage QA
 
-`taudem-rs polygonize` was compared with fim-commander's Python path on CLB-08
+`taudem-fast polygonize` was compared with fim-commander's Python path on CLB-08
 (8 cores, shared with other agents' builds and runs). The legacy path is
 `read_taudem_outputs`, `delineation_edge_qa` and `write_delineation_artifacts`
 from `src/fim_commander/methods/rog/delineate.py` at fim-commander PR #677's
@@ -49,7 +49,7 @@ counts are compared on sloped, holed and multipart outlines.
 | Spring Creek, C++ StreamNet 5.3.7 (8 ranks), 0.01 sq mi | 55,537,740 | 5,495 | Pass |
 | Spring Creek, Rust StreamNet (WP-D2), 0.01 sq mi | 55,537,740 | 5,495 | Pass |
 
-Spring Creek inputs: the DEM was copied locally, `taudem-rs pipeline` made
+Spring Creek inputs: the DEM was copied locally, `taudem-fast pipeline` made
 `filled_dem.tif`, `d8.tif` and checked `d8_area_cells.tif` (also used as
 `d8_area_checked.tif`, as fim-commander does with the edge check on) and
 `stream_mask.tif` with fim-commander's square-mile threshold in cells.
@@ -63,7 +63,7 @@ Spring Creek inputs: the DEM was copied locally, `taudem-rs pipeline` made
   equal (pyproj).
 * Rust omits the `geo` metadata's `creator` (GeoPandas writes itself), the
   geometry field's `ARROW:extension:metadata` (the CRS copy GeoPandas adds
-  beside `ARROW:extension:name`), and writes `taudem-rs` as the `pandas`
+  beside `ARROW:extension:name`), and writes `taudem-fast` as the `pandas`
   metadata's creator. Files are `parquet-rs` rather than `parquet-cpp-arrow`.
   Compression (Snappy), dictionaries, chunk statistics, one row group, column
   order and Arrow types match.
@@ -75,7 +75,7 @@ concurrently, so single runs varied by up to 2x). Legacy is
 `read_taudem_outputs` (raster reads, `shapes()`, `dissolve()`, joins, edge
 flags) + three `to_parquet` + whole-grid `delineation_edge_qa`, in process,
 excluding imports and the COG writes of `write_delineation_artifacts`. Rust is
-the whole `taudem-rs polygonize` process (reads, trace, three GeoParquet
+the whole `taudem-fast polygonize` process (reads, trace, three GeoParquet
 files and `qa.json`), `RAYON_NUM_THREADS` unset (8).
 
 | Spring Creek | Legacy Python | Rust | Speedup | Peak working set (legacy / Rust) |
@@ -94,7 +94,7 @@ uv venv venv --python 3.12
 # the `polygonize` extra's pins in bench/pyproject.toml
 uv pip install --python venv/Scripts/python.exe geopandas==1.2.0 numpy==2.4.4 pandas==2.3.3 pyarrow==25.0.1 pyogrio==0.13.0 pyproj==3.8.0 rasterio==1.5.2 shapely==2.1.2
 $py = "venv/Scripts/python.exe"
-$args = "--rs rust/target/release/taudem-rs.exe --fim-delineate <fim-commander>/src/fim_commander/methods/rog/delineate.py --work <scratch>"
+$args = "--rs rust/target/release/taudem-fast.exe --fim-delineate <fim-commander>/src/fim_commander/methods/rog/delineate.py --work <scratch>"
 & $py bench/polygonize_parity.py $args synthetic
 & $py bench/polygonize_parity.py $args testdata <TauDEM-Test-Data>
 & $py bench/polygonize_parity.py $args case <dir with canonical names> --aoi --time

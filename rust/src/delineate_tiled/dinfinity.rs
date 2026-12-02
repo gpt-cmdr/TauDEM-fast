@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use taudem_rs::areadinf_tiled::area_dinf_tiled;
-use taudem_rs::cog::{self, CogProduct, CogTiles};
-use taudem_rs::dinf_tiled::dinf_flow_tiled;
-use taudem_rs::pipeline_tiled::PipelinePlan;
-use taudem_rs::tiling::{self, BorderTable, StoreOptions, TileCache, TileId, TileSpec, TileStore};
-use taudem_rs::{ANGLE_NODATA, FEL_NODATA, SCALAR_NODATA};
+use taudem_fast::areadinf_tiled::area_dinf_tiled;
+use taudem_fast::cog::{self, CogProduct, CogTiles};
+use taudem_fast::dinf_tiled::dinf_flow_tiled;
+use taudem_fast::pipeline_tiled::PipelinePlan;
+use taudem_fast::tiling::{
+    self, BorderTable, StoreOptions, TileCache, TileId, TileSpec, TileStore,
+};
+use taudem_fast::{ANGLE_NODATA, FEL_NODATA, SCALAR_NODATA};
 
 use super::{EDGE, Native, VALID};
 use crate::delineate::{Context, DINF_NATIVES, DinfUnits, angle_value};

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Compare taudem-rs `pipeline --cog-dir` COGs with the COGs fim-commander writes.
+"""Compare taudem-fast `pipeline --cog-dir` COGs with the COGs fim-commander writes.
 
 fim-commander's `taudem-delineate` stage (`methods/rog/delineate.py`) reads TauDEM's
 GeoTIFFs with rasterio, converts them (`read_taudem_outputs`, `accumulation_sqmi`) and
 writes four Float32 COGs with rasterio's COG driver and its defaults
-(`write_delineation_artifacts`). taudem-rs writes the same four products itself.
+(`write_delineation_artifacts`). taudem-fast writes the same four products itself.
 
-Build the reference COGs from a taudem-rs run's plain GeoTIFFs (bit-identical to C++
+Build the reference COGs from a taudem-fast run's plain GeoTIFFs (bit-identical to C++
 TauDEM's), exactly as delineate.py does:
 
     python cog_compare.py reference --fel fel.tif --p p.tif --area ad8.tif \
@@ -22,7 +22,7 @@ masks, every overview level, the layout and the creation profile):
 
     python cog_compare.py compare ref_dir cog_dir [--json out.json]
 
-For rasters too large to hold in memory, check taudem-rs COGs directly against the
+For rasters too large to hold in memory, check taudem-fast COGs directly against the
 plain GeoTIFFs, strip by strip, without writing reference COGs:
 
     python cog_compare.py derive --fel fel.tif --p p.tif --area ad8.tif \
@@ -217,39 +217,39 @@ def compare(args) -> int:
     report, ok = {}, True
     for name in PRODUCTS:
         a, b = ref / name, cog / name
-        entry = {"reference": profile(a), "taudem_rs": profile(b),
+        entry = {"reference": profile(a), "taudem_fast": profile(b),
                  "valid_reference": validate(a, args.gdal_python),
-                 "valid_taudem_rs": validate(b, args.gdal_python)}
+                 "valid_taudem_fast": validate(b, args.gdal_python)}
         entry["profile_differences"] = {
-            k: [entry["reference"][k], entry["taudem_rs"][k]]
+            k: [entry["reference"][k], entry["taudem_fast"][k]]
             for k in entry["reference"]
-            if k not in ("file_bytes", "crs") and entry["reference"][k] != entry["taudem_rs"][k]
+            if k not in ("file_bytes", "crs") and entry["reference"][k] != entry["taudem_fast"][k]
         }
         with rasterio.open(a) as ra, rasterio.open(b) as rb:
             entry["same_crs"] = ra.crs == rb.crs
         entry["full"] = compare_level(a, b, None)
-        levels = min(len(entry["reference"]["overviews"]), len(entry["taudem_rs"]["overviews"]))
+        levels = min(len(entry["reference"]["overviews"]), len(entry["taudem_fast"]["overviews"]))
         entry["overview_levels"] = [compare_level(a, b, i) for i in range(levels)]
         good = (entry["full"]["status"] == "EXACT" and entry["full"]["mask_mismatch"] == 0
-                and entry["valid_taudem_rs"]["rio_cogeo_valid"]
-                and entry["valid_taudem_rs"].get("gdal_valid", True) and entry["same_crs"])
+                and entry["valid_taudem_fast"]["rio_cogeo_valid"]
+                and entry["valid_taudem_fast"].get("gdal_valid", True) and entry["same_crs"])
         ok &= good
         report[name] = entry
         full = entry["full"]
         print(f"{name}: full resolution {full['status']} ({full.get('differ', '?')} cells differ "
               f"of {full.get('cells', '?')}, nodata mask mismatch {full.get('mask_mismatch', '?')}); "
               f"COG valid: reference {entry['valid_reference']['rio_cogeo_valid']}, "
-              f"taudem-rs {entry['valid_taudem_rs']['rio_cogeo_valid']}"
+              f"taudem-fast {entry['valid_taudem_fast']['rio_cogeo_valid']}"
               + (f" (GDAL: {entry['valid_reference'].get('gdal_valid')}, "
-                 f"{entry['valid_taudem_rs'].get('gdal_valid')})" if args.gdal_python else ""))
+                 f"{entry['valid_taudem_fast'].get('gdal_valid')})" if args.gdal_python else ""))
         for i, level in enumerate(entry["overview_levels"]):
             print(f"  overview {i} ({entry['reference']['overviews'][i]}x): {level['status']}, "
                   f"{level.get('differ')} of {level.get('cells')} cells differ, "
                   f"max |d| {level.get('max_abs_diff')}, mask mismatch {level.get('mask_mismatch')}")
         if entry["profile_differences"]:
-            print(f"  profile differences (reference, taudem-rs): {entry['profile_differences']}")
+            print(f"  profile differences (reference, taudem-fast): {entry['profile_differences']}")
         print(f"  bytes: reference {entry['reference']['file_bytes']:,}, "
-              f"taudem-rs {entry['taudem_rs']['file_bytes']:,}; same CRS {entry['same_crs']}")
+              f"taudem-fast {entry['taudem_fast']['file_bytes']:,}; same CRS {entry['same_crs']}")
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=2, default=str))
     return 0 if ok else 1

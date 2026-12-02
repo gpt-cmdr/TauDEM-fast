@@ -21,13 +21,13 @@ use std::{
 
 use io::{CogRequest, Product, Raster, Result, write};
 use rayon::prelude::*;
-use taudem_rs::area_tiled::{AreaOptions, Arithmetic};
-use taudem_rs::cog::{self, CogFile, CogProduct};
-use taudem_rs::pitremove_tiled::PitRemovePlan;
-use taudem_rs::profile::{self, CountingAlloc};
-use taudem_rs::threshold::{STREAM_NODATA, threshold};
-use taudem_rs::tiling::{ExecutionMode, ExecutionOptions, TileSpec, auto_tile_size};
-use taudem_rs::{
+use taudem_fast::area_tiled::{AreaOptions, Arithmetic};
+use taudem_fast::cog::{self, CogFile, CogProduct};
+use taudem_fast::pitremove_tiled::PitRemovePlan;
+use taudem_fast::profile::{self, CountingAlloc};
+use taudem_fast::threshold::{STREAM_NODATA, threshold};
+use taudem_fast::tiling::{ExecutionMode, ExecutionOptions, TileSpec, auto_tile_size};
+use taudem_fast::{
     ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8, area_d8_dual, area_dinf,
     area_dinf_dual, d8_steep, dinf_flow, pit_remove,
 };
@@ -37,20 +37,20 @@ use terrio::open_raster_lazy;
 static ALLOC: CountingAlloc = CountingAlloc;
 
 const HELP: &str = "\
-taudem-rs pitremove  -z DEM -fel FILLED [-4] [-depmask MASK]
-taudem-rs d8flowdir  -fel FILLED -p DIRECTIONS -sd8 SLOPE
-taudem-rs aread8     -p DIRECTIONS -ad8 AREA [-nc | --ad8-nc UNCHECKED] [--exact-area]
-taudem-rs dinfflowdir -fel FILLED -ang ANGLES -slp SLOPE
-taudem-rs areadinf   -ang ANGLES -sca AREA [-wg WEIGHTS] [-nc | --sca-nc UNCHECKED]
-taudem-rs threshold  -ssa AREA -src STREAMS [-thresh VALUE] [-mask MASK]
-taudem-rs streamnet  -fel FILLED -p DIRECTIONS -ad8 AREA -src STREAMS
+taudem-fast pitremove  -z DEM -fel FILLED [-4] [-depmask MASK]
+taudem-fast d8flowdir  -fel FILLED -p DIRECTIONS -sd8 SLOPE
+taudem-fast aread8     -p DIRECTIONS -ad8 AREA [-nc | --ad8-nc UNCHECKED] [--exact-area]
+taudem-fast dinfflowdir -fel FILLED -ang ANGLES -slp SLOPE
+taudem-fast areadinf   -ang ANGLES -sca AREA [-wg WEIGHTS] [-nc | --sca-nc UNCHECKED]
+taudem-fast threshold  -ssa AREA -src STREAMS [-thresh VALUE] [-mask MASK]
+taudem-fast streamnet  -fel FILLED -p DIRECTIONS -ad8 AREA -src STREAMS
                          -ord ORDER -tree TREE -coord COORD -net NETWORK.shp -w LABELS
                          [--emulate-ranks N] [-sw] (in-memory only)
-taudem-rs pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 AREA]
+taudem-fast pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 AREA]
                          [-4] [-depmask MASK] [-nc | --ad8-nc UNCHECKED]
                          [-src STREAMS [-thresh VALUE]]
                          [--cog-dir DIR [--cell-area-sqft SQFT]]
-taudem-rs pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
+taudem-fast pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
                          [-sca AREA] [-4] [-depmask MASK] [-nc | --sca-nc UNCHECKED]
                          (in-memory only)
 Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
@@ -85,7 +85,7 @@ fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("taudem-rs: {error}");
+            eprintln!("taudem-fast: {error}");
             ExitCode::FAILURE
         }
     }
@@ -110,7 +110,7 @@ fn run(args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     if matches!(command, "--version" | "-V") {
-        println!("taudem-rs {}", env!("CARGO_PKG_VERSION"));
+        println!("taudem-fast {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     match command {
@@ -169,7 +169,7 @@ fn run(args: Vec<String>) -> Result<()> {
             return Err(if command == "streamnet"
                 && matches!(flag, "-o" | "-olyr" | "-olyrno" | "-netlyr")
             {
-                format!("{flag} is unsupported by taudem-rs streamnet")
+                format!("{flag} is unsupported by taudem-fast streamnet")
             } else if command == "areadinf" && matches!(flag, "-o" | "-lyrname" | "-lyrno") {
                 "areadinf does not support outlet-restricted accumulation (-o)".to_string()
             } else if matches!(flag, "-o" | "-wg" | "-sfdr") {
@@ -800,7 +800,7 @@ fn run(args: Vec<String>) -> Result<()> {
     if let Some(path) = options.get("--profile-json") {
         let json = profile::report().to_json(
             &[
-                ("tool", profile::quote("taudem-rs")),
+                ("tool", profile::quote("taudem-fast")),
                 ("version", profile::quote(env!("CARGO_PKG_VERSION"))),
                 ("command", profile::quote(command)),
                 (
@@ -954,7 +954,7 @@ fn tiled_pitremove(
         } else {
             let aligned = TileSpec::aligned(width, height, side, native)?;
             let (w, h) = aligned.tile_size();
-            if w.max(h) > side.saturating_mul(2).min(taudem_rs::MAX_TILE) {
+            if w.max(h) > side.saturating_mul(2).min(taudem_fast::MAX_TILE) {
                 TileSpec::new(width, height, side, side)?
             } else {
                 aligned

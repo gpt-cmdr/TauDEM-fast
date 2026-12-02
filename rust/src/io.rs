@@ -3,9 +3,9 @@
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::{error::Error, path::Path};
 
-use taudem_rs::pitremove_tiled::SolvedPitRemove;
-use taudem_rs::tiling::{self, AsyncTileWriter, HaloWindow, Rect, TileSpec};
-use taudem_rs::{DIRECTION_NODATA, Grid, INVALID_DIRECTION};
+use taudem_fast::pitremove_tiled::SolvedPitRemove;
+use taudem_fast::tiling::{self, AsyncTileWriter, HaloWindow, Rect, TileSpec};
+use taudem_fast::{DIRECTION_NODATA, Grid, INVALID_DIRECTION};
 use terrio::raster::RasterData;
 use terrio::{
     DataType, Error as TerrioError, GeoTiffWriter, LazyRaster, RasterDataset, RasterElement,
@@ -15,7 +15,7 @@ use terrio::{
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// `--cog-dir` and `--cell-area-sqft`: where `pipeline` writes the four
-/// COG products of [`taudem_rs::cog`], and the cell area that converts
+/// COG products of [`taudem_fast::cog`], and the cell area that converts
 /// areas to square miles (by default from the geotransform and the CRS's
 /// linear unit).
 #[derive(Clone, Debug)]
@@ -323,7 +323,7 @@ pub fn write(path: &str, header: &RasterDataset, product: Product<'_>) -> Result
                 converting += start.elapsed();
                 writer.write_rows_slice(&stripe, directions.len() / width, None)?;
             }
-            taudem_rs::profile::count("write.p.convert_us", converting.as_micros() as u64);
+            taudem_fast::profile::count("write.p.convert_us", converting.as_micros() as u64);
         }
     }
     writer.finish()?;
@@ -346,7 +346,7 @@ fn write_rows<T: RasterElement + Default>(
         producing += start.elapsed();
         writer.write_rows_slice(stripe, count, None)?;
     }
-    taudem_rs::profile::count("write.rows_produce_us", producing.as_micros() as u64);
+    taudem_fast::profile::count("write.rows_produce_us", producing.as_micros() as u64);
     Ok(())
 }
 
@@ -416,7 +416,7 @@ pub fn tile_writer<T: RasterElement + Default>(
 pub fn write_fel_tiles(
     solved: SolvedPitRemove,
     writer: AsyncTileWriter<f32>,
-) -> tiling::Result<taudem_rs::pitremove_tiled::PitRemoveStats> {
+) -> tiling::Result<taudem_fast::pitremove_tiled::PitRemoveStats> {
     let stats = solved.emit(|tile| writer.submit_region(tile.halo.core, tile.core))?;
     let write = writer.finish()?;
     write.record_profile("fel");

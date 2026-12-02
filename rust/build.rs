@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Records the source revision and the locked terrio revision for
-//! `taudem-rs delineate --receipt-json`.
+//! `taudem-fast delineate --receipt-json`.
 //!
-//! `TAUDEM_RS_GIT_SHA` set at build time (for builds from a source archive)
+//! `TAUDEM_FAST_GIT_SHA` set at build time (for builds from a source archive)
 //! takes precedence over `git rev-parse HEAD`; without either it is
 //! `unknown`.
 
@@ -12,8 +12,8 @@ use std::process::Command;
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
     let manifest = Path::new(&manifest);
-    println!("cargo:rerun-if-env-changed=TAUDEM_RS_GIT_SHA");
-    let sha = std::env::var("TAUDEM_RS_GIT_SHA")
+    println!("cargo:rerun-if-env-changed=TAUDEM_FAST_GIT_SHA");
+    let sha = std::env::var("TAUDEM_FAST_GIT_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
@@ -28,7 +28,7 @@ fn main() {
                 .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
         })
         .unwrap_or_else(|| "unknown".into());
-    println!("cargo:rustc-env=TAUDEM_RS_GIT_SHA={sha}");
+    println!("cargo:rustc-env=TAUDEM_FAST_GIT_SHA={sha}");
     if let Some(git) = git_dir(manifest) {
         for name in ["HEAD", "packed-refs"] {
             println!("cargo:rerun-if-changed={}", git.join(name).display());
@@ -55,7 +55,7 @@ fn main() {
                 })
         })
         .unwrap_or_else(|| "unknown".into());
-    println!("cargo:rustc-env=TAUDEM_RS_TERRIO_SOURCE={terrio}");
+    println!("cargo:rustc-env=TAUDEM_FAST_TERRIO_SOURCE={terrio}");
 }
 
 /// The repository's `.git` directory, when the crate is in a checkout.

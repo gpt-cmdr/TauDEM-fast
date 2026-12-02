@@ -12,10 +12,12 @@ use support::fixtures::{
     Category, Fixture, Input, NODATA, THREADS, TILE_SIZES, large_suite, suite,
 };
 use support::harness::{Layer, TiledStage, assert_suite, compare, reference, stage};
-use taudem_rs::tiling::{
+use taudem_fast::tiling::{
     BorderTable, CacheConfig, StoreOptions, Tier, TileCache, TileId, TileSpec,
 };
-use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, area_d8, d8_flow, pit_remove};
+use taudem_fast::{
+    DIRECTION_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, area_d8, d8_flow, pit_remove,
+};
 
 fn cell(f: &Fixture, values: &[f32], x: usize, y: usize) -> f32 {
     values[y * f.width + x]
@@ -237,14 +239,14 @@ fn dont_cross_fixtures_put_diagonal_ties_on_seams() {
 
 /// Splits a raster into tiles through a tile store (tiles in every tier,
 /// in parallel) and a border table, and reassembles it.
-fn through_tiles<T: taudem_rs::tiling::TileElement>(
+fn through_tiles<T: taudem_fast::tiling::TileElement>(
     spec: &TileSpec,
     values: &[T],
     fill: T,
 ) -> Vec<T> {
     let cache = TileCache::new(CacheConfig::new(
         1 << 16,
-        Some(std::env::temp_dir().join("taudem-rs-harness")),
+        Some(std::env::temp_dir().join("taudem-fast-harness")),
     ));
     let store = cache.store::<T>("layer", StoreOptions::default());
     let borders = BorderTable::new(*spec, fill);

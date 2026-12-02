@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""End-to-end parity and timing harness for `taudem-rs delineate` (WP-D5).
+"""End-to-end parity and timing harness for `taudem-fast delineate` (WP-D5).
 
 Runs, on one DEM:
 
 (a) the legacy `taudem-delineate` stage: the MPI command chain that
     fim-commander's ``build_taudem_commands`` plans (C++ TauDEM at N ranks, or
-    the separate taudem-rs commands with ``--legacy rs``), then
+    the separate taudem-fast commands with ``--legacy rs``), then
     ``read_taudem_outputs`` and ``write_delineation_artifacts`` exactly as
     ``execute_taudem`` calls them;
-(b) ``taudem-rs delineate --write-native-rasters``;
+(b) ``taudem-fast delineate --write-native-rasters``;
 
 and compares every output with the existing gates:
 
@@ -27,7 +27,7 @@ and compares every output with the existing gates:
 Use the venv pinned to fim-commander's taudem-stage lock (the ``polygonize`` extra
 of pyproject.toml, plus rio-cogeo). Example:
 
-    python delineate_e2e.py --rs taudem-rs.exe --fim-delineate delineate.py --work DIR \\
+    python delineate_e2e.py --rs taudem-fast.exe --fim-delineate delineate.py --work DIR \\
         --cpp-dir "C:/Program Files/TauDEM/TauDEM5Exe" \\
         case --dem terrain.tif --name springcreek --stream-area-sqmi 0.5 --aoi --repeat 3
 
@@ -174,7 +174,7 @@ def run_rust(args, dem: Path, root: Path, parent: Path | None, subject: Path | N
     done = subprocess.run(argv, capture_output=True, text=True)
     wall = time.perf_counter() - start
     if done.returncode:
-        raise RuntimeError(f"taudem-rs delineate failed: {done.stdout[-3000:]} {done.stderr[-3000:]}")
+        raise RuntimeError(f"taudem-fast delineate failed: {done.stdout[-3000:]} {done.stderr[-3000:]}")
     return {"wall": wall, "receipt": json.loads(receipt.read_text()), "stdout": done.stdout}
 
 
@@ -380,7 +380,7 @@ def cmd_testdata(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rs", required=True, help="taudem-rs executable")
+    parser.add_argument("--rs", required=True, help="taudem-fast executable")
     parser.add_argument("--fim-delineate", required=True, help="fim-commander methods/rog/delineate.py")
     parser.add_argument("--work", required=True, help="scratch directory")
     parser.add_argument("--legacy", choices=("cpp", "rs"), default="cpp")

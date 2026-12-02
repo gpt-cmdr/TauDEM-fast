@@ -7,7 +7,7 @@
 //! adds the AreaD8 ramp whose mainstem passes 2^24 cells (17.6 M cells, for
 //! release builds). Sizes are deliberately not multiples of the tile size.
 
-use taudem_rs::{DIRECTION_NODATA, Grid};
+use taudem_fast::{DIRECTION_NODATA, Grid};
 
 /// The tile sizes §6.1 requires, including a prime.
 pub const TILE_SIZES: [usize; 3] = [16, 17, 32];

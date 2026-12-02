@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The tiled depression fill must equal the whole-grid flood bit for bit.
 
-use taudem_rs::{Grid, pit_remove_with_tiles};
+use taudem_fast::{Grid, pit_remove_with_tiles};
 
 /// SplitMix64, so the cases are reproducible without dependencies.
 struct Rng(u64);

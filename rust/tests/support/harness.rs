@@ -13,8 +13,8 @@
 
 use std::fmt::Write as _;
 
-use taudem_rs::tiling::{TileId, TileSpec};
-use taudem_rs::{FEL_NODATA, area_d8, d8_flow, pit_remove};
+use taudem_fast::tiling::{TileId, TileSpec};
+use taudem_fast::{FEL_NODATA, area_d8, d8_flow, pit_remove};
 
 use super::fixtures::{Fixture, Input, suite};
 

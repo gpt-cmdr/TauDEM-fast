@@ -6,7 +6,7 @@
 //! `d8_flow`'s exactly (checked by the fixture tests), and without it they
 //! must differ. It is slow and only for small fixtures.
 
-use taudem_rs::DIRECTION_NODATA;
+use taudem_fast::DIRECTION_NODATA;
 
 const DX: [isize; 9] = [0, 1, 1, 0, -1, -1, -1, 0, 1];
 const DY: [isize; 9] = [0, 0, -1, -1, -1, 0, 1, 1, 1];

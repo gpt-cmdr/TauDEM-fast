@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `pipeline --mode tiled`: the fused tiled pipeline
-//! ([`taudem_rs::pipeline_tiled`]) from a DEM GeoTIFF, with each requested
+//! ([`taudem_fast::pipeline_tiled`]) from a DEM GeoTIFF, with each requested
 //! output written by a background tile writer, within `--max-memory`, and
 //! with `--cog-dir` `fim-commander`'s four COG products
-//! ([`taudem_rs::cog`]).
+//! ([`taudem_fast::cog`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use taudem_rs::area_tiled::AreaOptions;
-use taudem_rs::cog::{self, CogFile, CogProduct, CogTiles};
-use taudem_rs::d8_tiled::SteepSchedule;
-use taudem_rs::pipeline_tiled::{
+use taudem_fast::area_tiled::AreaOptions;
+use taudem_fast::cog::{self, CogFile, CogProduct, CogTiles};
+use taudem_fast::d8_tiled::SteepSchedule;
+use taudem_fast::pipeline_tiled::{
     PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, PipelineStats,
     pipeline_tiled_in, plan,
 };
-use taudem_rs::threshold::{STREAM_NODATA, threshold};
-use taudem_rs::tiling::{
+use taudem_fast::threshold::{STREAM_NODATA, threshold};
+use taudem_fast::tiling::{
     AsyncTileWriter, ExecutionOptions, HaloWindow, Rect, TileCache, TileId, TileSpec, workers,
 };
-use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA, profile};
+use taudem_fast::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA, profile};
 use terrio::{RasterDataset, RasterElement};
 
 use crate::io::{CogRequest, P_NODATA, Raster, Result, band_bytes, tile_writer};

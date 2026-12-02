@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `taudem-rs polygonize` and `taudem-rs edge-qa`: the catchment, stream and
+//! `taudem-fast polygonize` and `taudem-fast edge-qa`: the catchment, stream and
 //! outlet GeoParquet files and the coverage QA that fim-commander's
 //! `read_taudem_outputs`, `delineation_edge_qa` and `write_delineation_artifacts`
 //! produce from TauDEM outputs, in one pass over row bands.
@@ -12,9 +12,9 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use taudem_rs::aoi::{AoiMask, MapPolygon};
-use taudem_rs::polygonize::{self, BACKGROUND, Catchment, LabelRows};
-use taudem_rs::tiling::Rect;
+use taudem_fast::aoi::{AoiMask, MapPolygon};
+use taudem_fast::polygonize::{self, BACKGROUND, Catchment, LabelRows};
+use taudem_fast::tiling::Rect;
 use terrio::arrow::arrow_array::{
     ArrayRef, BinaryArray, BooleanArray, Float64Array, Int32Array, Int64Array, RecordBatch,
     StringArray,
@@ -29,12 +29,12 @@ use terrio::{DataType, FieldType, FieldValue, Geometry, Layer, VectorOpenOptions
 use crate::io::{Raster, Result, TileReader};
 
 pub const HELP: &str = "\
-taudem-rs polygonize -w LABELS -fel FILLED -checked CHECKED_AREA -net STREAMS.shp -o DIR
+taudem-fast polygonize -w LABELS -fel FILLED -checked CHECKED_AREA -net STREAMS.shp -o DIR
                          [--parent-domain POLYGONS [--subject-area POLYGONS]]
                          [--no-edge-check] [--flow-direction-method d8|dinfinity]
                          [--subcatchments PATH] [--streams PATH] [--outlets PATH] [--qa PATH]
                          [--band-rows ROWS]
-taudem-rs edge-qa    -fel FILLED -checked CHECKED_AREA -qa QA.json
+taudem-fast edge-qa    -fel FILLED -checked CHECKED_AREA -qa QA.json
                          [--parent-domain POLYGONS [--subject-area POLYGONS]] [--no-edge-check]
 
 polygonize writes DIR/subcatchments.geoparquet, DIR/streams.geoparquet,
@@ -346,7 +346,7 @@ pub(crate) struct GridInfo {
 /// `linear_units_factor` gives PROJ's US survey foot, 0.30480060960121924 m,
 /// where the WKT holds 0.304800609601219. Catchment `area_sqmi` uses it.
 fn exact_unit(metres: f64) -> f64 {
-    let us_foot = taudem_rs::cog::US_SURVEY_FOOT_METRES;
+    let us_foot = taudem_fast::cog::US_SURVEY_FOOT_METRES;
     if (metres - us_foot).abs() < 1e-14 {
         us_foot
     } else {
@@ -643,6 +643,7 @@ fn write_geoparquet(path: &str, columns: Vec<Column>, crs: &Value) -> Result<()>
             "numpy_type": c.pandas.1, "metadata": null,
         })).collect::<Vec<_>>(),
         "attributes": {},
+        // Retain the original creator ID so existing GeoParquet hashes stay valid.
         "creator": {"library": "taudem-rs", "version": env!("CARGO_PKG_VERSION")},
     });
     let fields: Vec<Field> = columns
@@ -964,7 +965,7 @@ pub(crate) fn write_products(
     Ok(summary)
 }
 
-/// `taudem-rs polygonize`.
+/// `taudem-fast polygonize`.
 pub fn run_polygonize(args: &[String]) -> Result<()> {
     let options = Options::parse(
         args,
@@ -1065,7 +1066,7 @@ pub fn run_polygonize(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `taudem-rs edge-qa`.
+/// `taudem-fast edge-qa`.
 pub fn run_edge_qa(args: &[String]) -> Result<()> {
     let options = Options::parse(
         args,

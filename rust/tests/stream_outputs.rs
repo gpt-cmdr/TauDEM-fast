@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use taudem_rs::threshold::STREAM_NODATA;
+use taudem_fast::threshold::STREAM_NODATA;
 use terrio::{
     DataType, GeoTiffWriter, Raster, RasterConfig, RasterDataset, RasterWriteOptions, TiffSample,
     Window, open_raster_lazy,
@@ -64,7 +64,7 @@ fn areas(dir: &Path, name: &str) -> Vec<u32> {
 }
 
 fn run(dir: &Path, mode: &str, args: &[&str]) {
-    let result = Command::new(env!("CARGO_BIN_EXE_taudem-rs"))
+    let result = Command::new(env!("CARGO_BIN_EXE_taudem-fast"))
         .args(args)
         .args(["--mode", mode, "--tile-size", "17", "--max-memory", "128M"])
         .env("RAYON_NUM_THREADS", "3")

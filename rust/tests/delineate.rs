@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `taudem-rs delineate`: its products are the same bytes in memory and
+//! `taudem-fast delineate`: its products are the same bytes in memory and
 //! tiled (several tile sizes, checked and `-nc`), equal the separate
 //! commands' native rasters.
 
@@ -85,7 +85,7 @@ fn write_dem(dir: &Path) -> PathBuf {
 }
 
 fn run(dir: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_taudem-rs"))
+    Command::new(env!("CARGO_BIN_EXE_taudem-fast"))
         .args(args)
         .env("RAYON_NUM_THREADS", "3")
         .current_dir(dir)

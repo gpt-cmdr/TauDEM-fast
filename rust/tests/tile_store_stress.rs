@@ -10,9 +10,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use rayon::prelude::*;
-use taudem_rs::profile::{self, CountingAlloc};
-use taudem_rs::tiling::memory::process_memory;
-use taudem_rs::tiling::{CacheConfig, StoreOptions, TileCache, TileId, TileStore};
+use taudem_fast::profile::{self, CountingAlloc};
+use taudem_fast::tiling::memory::process_memory;
+use taudem_fast::tiling::{CacheConfig, StoreOptions, TileCache, TileId, TileStore};
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -60,7 +60,7 @@ fn peak_memory_stays_within_a_forced_64_mib_budget() {
         .num_threads(THREADS)
         .build()
         .unwrap();
-    let scratch = std::env::temp_dir().join("taudem-rs-stress");
+    let scratch = std::env::temp_dir().join("taudem-fast-stress");
 
     let baseline = process_memory().map(|m| m.working_set);
     let heap_baseline = profile::heap_current();

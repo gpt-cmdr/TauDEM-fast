@@ -4,14 +4,14 @@ its outputs with ReferenceResult (or compare two arbitrary rasters/directories).
 
 Run cases:
   python parity.py run --impl cpp:"C:/Program Files/TauDEM/TauDEM5Exe" --data <TauDEM-Test-Data>
-  python parity.py run --impl rs:<path/to/taudem-rs> --cases Base,fts --skip-tags ogr
+  python parity.py run --impl rs:<path/to/taudem-fast> --cases Base,fts --skip-tags ogr
   python parity.py run --impl cpp --impl rs --cases Base      # several implementations
 
 Compare two directories (e.g. C++ vs Rust outputs of a benchmark run) or two files:
   python parity.py compare <dirA|fileA> <dirB|fileB> [--glob "*.tif"]
 
 Implementation spec: cpp[:<exe dir>] | rs[:<binary>], optional '=label' suffix.
-Defaults come from TAUDEM_CPP_DIR / TAUDEM_RS_BIN; data from TAUDEM_TEST_DATA;
+Defaults come from TAUDEM_CPP_DIR / TAUDEM_FAST_BIN; data from TAUDEM_TEST_DATA;
 scratch from TAUDEM_BENCH_WORK (default <tmp>/taudem-bench). Case definitions are
 cases.json; the tool -> executable mapping is tools.json (both next to this file).
 

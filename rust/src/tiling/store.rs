@@ -1034,7 +1034,7 @@ impl SpillFile {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         let path = dir.join(format!(
-            "taudem-rs-{}-{nanos:09}-{n}.spill",
+            "taudem-fast-{}-{nanos:09}-{n}.spill",
             std::process::id()
         ));
         let mut options = std::fs::OpenOptions::new();
@@ -1175,7 +1175,7 @@ mod tests {
     }
 
     fn scratch() -> PathBuf {
-        std::env::temp_dir().join("taudem-rs-store-tests")
+        std::env::temp_dir().join("taudem-fast-store-tests")
     }
 
     #[test]

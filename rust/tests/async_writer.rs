@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use rayon::prelude::*;
-use taudem_rs::tiling::{AsyncTileWriter, Rect, TileElement, TileId, TileSpec, WriterStats};
+use taudem_fast::tiling::{AsyncTileWriter, Rect, TileElement, TileId, TileSpec, WriterStats};
 use terrio::raster::RasterData;
 use terrio::{
     DataType, Raster, RasterConfig, RasterDataset, RasterElement, RasterWriteOptions, TiffSample,
@@ -37,7 +37,7 @@ fn header(cols: usize, rows: usize, data_type: DataType, nodata: f64) -> RasterD
 fn output_dir() -> (PathBuf, bool) {
     match std::env::var_os("TAUDEM_GDAL_CHECK_DIR") {
         Some(dir) => (PathBuf::from(dir), true),
-        None => (std::env::temp_dir().join("taudem-rs-async-writer"), false),
+        None => (std::env::temp_dir().join("taudem-fast-async-writer"), false),
     }
 }
 
@@ -235,7 +235,7 @@ fn sparse_blocks_and_integer_types_read_back_exactly() {
 
 #[test]
 fn incomplete_or_repeated_blocks_are_errors() {
-    let dir = std::env::temp_dir().join("taudem-rs-async-writer");
+    let dir = std::env::temp_dir().join("taudem-fast-async-writer");
     std::fs::create_dir_all(&dir).unwrap();
     let options = RasterWriteOptions {
         tile_size: Some(16),
@@ -274,7 +274,7 @@ fn incomplete_or_repeated_blocks_are_errors() {
 }
 
 fn writer_rejects_misfit_regions() -> bool {
-    let dir = std::env::temp_dir().join("taudem-rs-async-writer");
+    let dir = std::env::temp_dir().join("taudem-fast-async-writer");
     let path = dir.join("misfit.tif");
     let options = RasterWriteOptions {
         tile_size: Some(16),

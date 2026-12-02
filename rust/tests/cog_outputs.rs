@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use taudem_rs::cog::{COG_NODATA, CogProduct, SQFT_PER_SQMI};
+use taudem_fast::cog::{COG_NODATA, CogProduct, SQFT_PER_SQMI};
 use terrio::{
     DataType, GeoTiffWriter, Raster, RasterConfig, RasterDataset, RasterWriteOptions, TiffSample,
     Window, open_raster_lazy,
@@ -74,7 +74,7 @@ fn write_dem(dir: &Path) {
 }
 
 fn run(dir: &Path, args: &[&str]) {
-    let result = Command::new(env!("CARGO_BIN_EXE_taudem-rs"))
+    let result = Command::new(env!("CARGO_BIN_EXE_taudem-fast"))
         .args(args)
         .env("RAYON_NUM_THREADS", "3")
         .current_dir(dir)
@@ -105,7 +105,7 @@ fn bits(values: &[f32]) -> Vec<u32> {
 /// Checks `cogs` against the plain outputs: `area` is the primary area
 /// and `checked` the checked one.
 fn check_values(dir: &Path, cogs: &str, area: &str, checked: &str) {
-    let fel = read::<f32>(&dir.join("fel.tif"), f64::from(taudem_rs::FEL_NODATA));
+    let fel = read::<f32>(&dir.join("fel.tif"), f64::from(taudem_fast::FEL_NODATA));
     let p = read::<i16>(&dir.join("p.tif"), f64::from(i16::MIN));
     let area = read::<f32>(&dir.join(area), -1.0);
     let checked = read::<f32>(&dir.join(checked), -1.0);
@@ -116,7 +116,7 @@ fn check_values(dir: &Path, cogs: &str, area: &str, checked: &str) {
         )
     };
     let factor = CELL_AREA_SQFT / SQFT_PER_SQMI;
-    let valid = |i: usize| fel[i] != taudem_rs::FEL_NODATA;
+    let valid = |i: usize| fel[i] != taudem_fast::FEL_NODATA;
     let filled: Vec<f32> = (0..fel.len())
         .map(|i| if valid(i) { fel[i] } else { COG_NODATA })
         .collect();
@@ -251,7 +251,7 @@ fn cog_products_match_the_plain_outputs_in_every_mode() {
 fn cog_dir_needs_a_cell_area_without_a_projected_crs() {
     let dir = directory("cog-cli-units");
     write_dem(&dir);
-    let result = Command::new(env!("CARGO_BIN_EXE_taudem-rs"))
+    let result = Command::new(env!("CARGO_BIN_EXE_taudem-fast"))
         .args([
             "pipeline",
             "-z",

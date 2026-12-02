@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Tile-backed input and bounded row bands for the catchment polygonizer.
 
-use taudem_rs::polygonize::{BACKGROUND, LabelRows};
-use taudem_rs::tiling::{self, StoreOptions, Tier, TileCache, TileId, TileSpec, TileStore};
+use taudem_fast::polygonize::{BACKGROUND, LabelRows};
+use taudem_fast::tiling::{self, StoreOptions, Tier, TileCache, TileId, TileSpec, TileStore};
 
 use super::{EDGE, VALID};
 use crate::polygonize_cmd::Qa;

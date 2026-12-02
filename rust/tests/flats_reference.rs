@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use taudem_rs::{DIRECTION_NODATA, Grid, d8_flow, pit_remove_with_tiles};
+use taudem_fast::{DIRECTION_NODATA, Grid, d8_flow, pit_remove_with_tiles};
 
 const DX: [isize; 9] = [0, 1, 1, 0, -1, -1, -1, 0, 1];
 const DY: [isize; 9] = [0, 0, -1, -1, -1, 0, 1, 1, 1];
@@ -216,7 +216,7 @@ fn filled(width: usize, height: usize, mut z: Vec<f32>) -> Vec<f32> {
     let grid = Grid::new(width, height).unwrap();
     pit_remove_with_tiles(grid, &mut z, ND, false, None, 0);
     z.iter()
-        .map(|&v| if v == taudem_rs::FEL_NODATA { ND } else { v })
+        .map(|&v| if v == taudem_fast::FEL_NODATA { ND } else { v })
         .collect()
 }
 
@@ -294,7 +294,7 @@ fn serpentine_flat_and_long_flat_overflow_sixteen_bits() {
 
 /// A process-wide profile counter (tests share it, so only lower bounds hold).
 fn counter(name: &str) -> u64 {
-    taudem_rs::profile::report()
+    taudem_fast::profile::report()
         .counters
         .iter()
         .find(|(n, _)| *n == name)

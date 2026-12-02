@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use taudem_rs::{
+use taudem_fast::{
     DIRECTION_NODATA as ND, Grid,
     streamnet::{
         StreamGeometry, StreamNetwork, StreamOptions, StreamSample, WATERSHED_NODATA, stream_cells,

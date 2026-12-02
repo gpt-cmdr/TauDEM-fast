@@ -1,7 +1,7 @@
 # TauDEM-fast Phase 2 Scope: End-to-End Pure-Rust Delineation Engine
 
 **Status:** Design scope (decision-ready, not yet implemented)  
-**Repository:** `G:\GH\TauDEM` (`main` @ `b792f8c`, crate `taudem-rs`)  
+**Repository:** `G:\GH\TauDEM` (`main` @ `b792f8c`, crate `taudem-fast`)\
 **I/O Library:** `CLB-Engineering-Corporation/terrio` (`main` @ `997b3a8`)  
 **Consumer:** `fim-commander` (`src/fim_commander/methods/rog/delineate.py`, `stages.py`, `huc8_clip.py`, `schemas.py`; post-PRs #676, #677, #680)  
 **Preceding Design Docs:** `docs/rust-port/SCOPE.md`, `docs/rust-port/STREAMING.md`, `bench/results/clb-t3-real-lidar-2026-11.md`
@@ -10,13 +10,13 @@
 
 ## 1. Executive Summary & Goal
 
-Phase 1 of `taudem-rs` achieved bit-exact parity with C++ TauDEM on `PitRemove`, `D8FlowDir`, and `AreaD8` (in-memory at ~8.3–9.3 B/cell, 111×–1,054× faster than C++; and tiled streaming up to 3.99B cells in 201 s at 7.34 GiB peak RSS).
+Phase 1 of `taudem-fast` achieved bit-exact parity with C++ TauDEM on `PitRemove`, `D8FlowDir`, and `AreaD8` (in-memory at ~8.3–9.3 B/cell, 111×–1,054× faster than C++; and tiled streaming up to 3.99B cells in 201 s at 7.34 GiB peak RSS).
 
 Integrating only those three D8 steps into `fim-commander` (PR #676, PR #677) exposed where the remaining wall time sits:
 - **Upper Guadalupe (76.8M cells):** D8 steps dropped from 40.44 s to 6.03 s, yet full stage wall time dropped only from 153.56 s to 119.55 s — **~113 s** remains in C++/MPI `Threshold` + `StreamNet` + Python raster/polygon normalization (`rasterio.features.shapes()` + `geopandas.dissolve()`) + COG/GeoParquet writing.
 - **Middle Guadalupe (601.3M cells, 10,109 catchments):** D8 steps dropped from 1,282.58 s to 36.45 s; the unported downstream steps dominate both wall time and memory (Python `read_taudem_outputs` holds multiple full float32/int32 grids simultaneously).
 
-**Phase 2 Goal:** Build a pure-Rust, zero-MPI, zero-GDAL end-to-end delineation engine (`taudem-rs delineate`, plus standalone parity CLIs `threshold`, `streamnet`, `dinfflowdir`, `areadinf`) that turns a DEM directly into every raster, vector, and QA product required by `fim-commander`'s `taudem-delineate` stage — in a single process, reading the DEM once, streaming under a fixed `--max-memory` cap from $10^8$ to $4\times 10^9+$ cells.
+**Phase 2 Goal:** Build a pure-Rust, zero-MPI, zero-GDAL end-to-end delineation engine (`taudem-fast delineate`, plus standalone parity CLIs `threshold`, `streamnet`, `dinfflowdir`, `areadinf`) that turns a DEM directly into every raster, vector, and QA product required by `fim-commander`'s `taudem-delineate` stage — in a single process, reading the DEM once, streaming under a fixed `--max-memory` cap from $10^8$ to $4\times 10^9+$ cells.
 
 ### End-to-End Dataflow
 
@@ -291,7 +291,7 @@ Concrete fixes are scoped in **WP-D7**.
 
 ### WP-D3: Pure-Rust Catchment Polygonization, GeoParquet Writers & Edge QA
 
-**Goal:** Eliminate Python `rasterio.features.shapes()`, `geopandas.dissolve()`, and `delineation_edge_qa` full-grid raster masks by implementing streaming 4-connected polygonization + dissolve, pure-Rust GeoParquet emission (`subcatchments`, `streams`, `outlets`), and streaming `all_touched` AOI QA counts in `taudem-rs`.
+**Goal:** Eliminate Python `rasterio.features.shapes()`, `geopandas.dissolve()`, and `delineation_edge_qa` full-grid raster masks by implementing streaming 4-connected polygonization + dissolve, pure-Rust GeoParquet emission (`subcatchments`, `streams`, `outlets`), and streaming `all_touched` AOI QA counts in `taudem-fast`.
 
 - **Files / Modules:**
   - Modified: `rust/Cargo.toml` (enable `parquet` feature on `terrio`: `features = ["geotiff", "parquet"]` — pure Rust, zero C deps)
@@ -348,7 +348,7 @@ Concrete fixes are scoped in **WP-D7**.
 
 ### WP-D4: Cloud Optimized GeoTIFF (COG) Output via `terrio`
 
-**Goal:** Write the 4 canonical float32 COGs (`filled_dem.tif`, `flow_direction.tif`, `flow_accumulation_sqmi.tif`, `edge_contamination.tif`) directly from `taudem-rs` using `terrio`, matching `rasterio`'s `driver="COG"` output contract (`delineate.py:430-452`).
+**Goal:** Write the 4 canonical float32 COGs (`filled_dem.tif`, `flow_direction.tif`, `flow_accumulation_sqmi.tif`, `edge_contamination.tif`) directly from `taudem-fast` using `terrio`, matching `rasterio`'s `driver="COG"` output contract (`delineate.py:430-452`).
 
 - **Verified `rasterio` COG Defaults (`rasterio 1.5.2` / GDAL 3.12.2):**
   - `dtype = float32`, `nodata = -9999.0`, `count = 1`, `AREA_OR_POINT = Area`
@@ -384,9 +384,9 @@ Concrete fixes are scoped in **WP-D7**.
 
 ---
 
-### WP-D5: Fused `taudem-rs delineate` Subcommand (End-to-End Orchestrator)
+### WP-D5: Fused `taudem-fast delineate` Subcommand (End-to-End Orchestrator)
 
-**Goal:** Provide a single fused subcommand `taudem-rs delineate` that reads the input DEM **once** and writes every product needed by `fim-commander` (and optional TauDEM native diagnostics) in one process, in either `--mode in-memory`, `--mode tiled`, or `--mode auto`, with structured timing/memory/QA receipts.
+**Goal:** Provide a single fused subcommand `taudem-fast delineate` that reads the input DEM **once** and writes every product needed by `fim-commander` (and optional TauDEM native diagnostics) in one process, in either `--mode in-memory`, `--mode tiled`, or `--mode auto`, with structured timing/memory/QA receipts.
 
 - **Files / Modules:**
   - New: `rust/src/delineate.rs` (in-memory fused orchestrator)
@@ -394,7 +394,7 @@ Concrete fixes are scoped in **WP-D7**.
   - Modified: `rust/src/main.rs` (`delineate` CLI parser and dispatch), `rust/src/profile.rs` (per-stage counters & receipt JSON)
 - **CLI Design:**
   ```text
-  taudem-rs delineate \
+  taudem-fast delineate \
     -z <input_dem.tif> \
     --out-dir <dir> \
     --stream-area-sqmi <f64>              # or --stream-threshold-cells <f32> (mutually exclusive)
@@ -432,7 +432,7 @@ Concrete fixes are scoped in **WP-D7**.
   5. StreamNet Pass 3 (`w`) -> drop `p` -> run Polygonize + GeoParquet (`subcatchments`, `streams`, `outlets`) + QA (`qa.json`) -> drop `w`.
   - **Result:** Full end-to-end in-memory `delineate` peaks at **~9.5–10.5 B/cell** (virtually identical to Phase 1's 9.1 B/cell)!
 - **Parity & Integration Tests:**
-  - End-to-end `taudem-rs delineate` (`--mode in-memory` vs `--mode tiled`) producing bit-exact rasters, canonical-exact polygons, and identical `qa.json` on Logan, Spring Creek, and Upper Guadalupe.
+  - End-to-end `taudem-fast delineate` (`--mode in-memory` vs `--mode tiled`) producing bit-exact rasters, canonical-exact polygons, and identical `qa.json` on Logan, Spring Creek, and Upper Guadalupe.
 - **Effort Estimate:** **M (2.5–3 agent-days)**.
 
 ---
@@ -544,21 +544,21 @@ Concrete fixes are scoped in **WP-D7**.
 
 ### WP-D8: `fim-commander` Integration, Parity Campaign & Python Boundary
 
-**Goal:** Wire `taudem-rs delineate` into `fim-commander` as a full end-to-end engine option, retain full compatibility with receipts, HUC8 clipping (PR #680), and downstream ROG stages (`rog-conflate`, `rog-rank`, `rog-carve`), and run a formal parity campaign against retained C++ runs.
+**Goal:** Wire `taudem-fast delineate` into `fim-commander` as a full end-to-end engine option, retain full compatibility with receipts, HUC8 clipping (PR #680), and downstream ROG stages (`rog-conflate`, `rog-rank`, `rog-carve`), and run a formal parity campaign against retained C++ runs.
 
 - **Files / Modules (in `fim-commander` repo — implemented in a separate PR against `fim-commander` after WP-D1..D7 land):**
   - Modified: `src/fim_commander/methods/rog/schemas.py`, `src/fim_commander/methods/rog/delineate.py`, `src/fim_commander/methods/rog/stages.py`, `src/fim_commander/methods/rog/contracts.py`, `docker/taudem/Dockerfile` / `scripts/build_taudem_rs_image.sh`, `tests/test_rog_delineate.py`, `docs/artifact-contracts.md`
 - **Engine Selection & Schema:**
   - Extend `d8_engine` (or introduce `delineate_engine` while preserving backward-compatible `d8_engine` enum):
     - `"taudem-cpp"`: legacy full C++/MPI + Python normalization.
-    - `"taudem-rs"`: existing PR #676 hybrid (Rust D8 steps + C++/MPI Threshold/StreamNet + Python normalization).
-    - `"taudem-rs-full"` (recommended name; or `"taudem-fast-full"`): single `taudem-rs delineate` invocation replacing ALL TauDEM MPI binaries AND Python `read_taudem_outputs` / `delineation_edge_qa` / `write_delineation_artifacts`!
+    - `"taudem-fast"`: existing PR #676 hybrid (Rust D8 steps + C++/MPI Threshold/StreamNet + Python normalization).
+    - `"taudem-fast-full"` (recommended name; or `"taudem-fast-full"`): single `taudem-fast delineate` invocation replacing ALL TauDEM MPI binaries AND Python `read_taudem_outputs` / `delineation_edge_qa` / `write_delineation_artifacts`!
   - Require `d8_max_memory_mib` (or `max_memory_mib`) when `taudem-rs-full` is selected, forwarded as `--max-memory <N>M`.
   - Pass `--emulate-ranks <mpi_ranks>` (default `8`), `--stream-threshold-cells <computed>`, `--flow-direction-method <d8|dinfinity>`, `--write-native-rasters` (for HUC8 clip compatibility), `--profile-json`, `--receipt-json`.
 - **What Stays in Python (Explicit Boundary):**
   1. **Request validation & input pre-flight (`delineate.py:60-85`):** Schema validation, terrain spacing/CRS checks, threshold cell count calculation.
-  2. **Optional stream burning (`burn_depth_ft > 0`):** Still runs prior to delineation if requested (currently unsupported/not yet enabled in `execute_taudem` either; keep outside `taudem-rs`).
-  3. **AOI polygon CRS projection & coverage check (tiny polygons, <5 ms):** Reproject `parent_domain` and `subject_area` to DEM CRS via `geopandas.to_crs`, validate `is_valid` and `raster_extent.covers`, write tiny temp GeoJSON/GeoParquet in DEM CRS for `taudem-rs delineate --parent-domain ... --subject-area ...`.
+  2. **Optional stream burning (`burn_depth_ft > 0`):** Still runs prior to delineation if requested (currently unsupported/not yet enabled in `execute_taudem` either; keep outside `taudem-fast`).
+  3. **AOI polygon CRS projection & coverage check (tiny polygons, <5 ms):** Reproject `parent_domain` and `subject_area` to DEM CRS via `geopandas.to_crs`, validate `is_valid` and `raster_extent.covers`, write tiny temp GeoJSON/GeoParquet in DEM CRS for `taudem-fast delineate --parent-domain ... --subject-area ...`.
   4. **Stage-level halo clipping & ras2cng review assembly (`stages.py:294-335`):** Renaming full-halo GeoParquets to `terrain_halo_*.geoparquet`, clipping vectors to `model_domain` union (`clipped_to_model_domain = True`), optional HUC8 raster/vector clipping (`huc8_clip.py`, which reads the 4 COGs + `stream_mask.tif` + `catchment_labels.tif`), writing stage manifest/receipts, and invoking `ras2cng` review assembly.
   - **Everything expensive is 100% in Rust:** zero Python raster loads (no `rasterio.open(...).read()` of 600M–4B cell arrays!), zero `rasterio.features.shapes()`, zero `geopandas.dissolve()`, zero full-grid `geometry_mask()`, zero Python COG re-encoding!
 - **Parity Campaign Plan (Against Retained C++ Units + Synthetic Suite):**
@@ -596,7 +596,7 @@ Concrete fixes are scoped in **WP-D7**.
                         │                             │
                         ▼                             ▼
                ┌──────────────────────────────────────────────────┐
-               │ WP-D5: Fused `taudem-rs delineate` (in-memory)   │ (2.5-3d)
+               │ WP-D5: Fused `taudem-fast delineate` (in-memory)   │ (2.5-3d)
                └────────────────────────┬─────────────────────────┘
                                         │
         ┌───────────────────────────────┴───────────────────────────────┐
@@ -638,7 +638,7 @@ Concrete fixes are scoped in **WP-D7**.
 | **R4** | **DBF float rounding vs full-precision GeoParquet attributes (`streams.geoparquet`).** Legacy `fim-commander` reads `streams.shp` (`.dbf` rounds `Length`, `DSContArea`, `USContArea`, `DOUT*` to 1 decimal, `strmDrop` to 2, `Slope` to 12), whereas direct Rust `streams.geoparquet` has full `f64`. | **Medium** | Document explicitly and match `streams.shp` DBF formatting in WP-D2; in WP-D3 `streams.geoparquet`, verify downstream ROG stages (`conflate.py`, `rank.py`) — they only consume `terrain_stream_id`, `downstream_terrain_stream_id`, `original_strahler_order`, and `geometry`! For strict parity diffs against legacy `streams.geoparquet`, either apply matching DBF-decimal rounding in `delineate` or assert exact integer/geometry match and `atol=0.1` on `.1`-rounded DBF fields. |
 | **R5** | **GeoParquet CRS / dtype / bbox metadata incompatibility with `geopandas` / `pyarrow`.** | **Medium** | Set `FieldDef.width = 18` for all integer fields (ensuring `Int64`, not `Int32`, per `terrio` `geoparquet.rs:1361`). Add an automated Python parity test reading all 3 Rust-written `.geoparquet` files with `geopandas.read_parquet()`, asserting `gdf.crs == raster.crs`, exact column names/dtypes, valid WKB, and successful `.clip(model_domain)`! |
 | **R6** | **`CogWriter` streaming memory & temp disk usage on 4B cells.** Opening 4 `CogWriter`s concurrently at $W = 42,810$ would hold ~1.2 GiB in row/overview buffers and ~4–6 GiB temp spools. | **Medium** | Stage COG lifetimes so at most 1–2 `CogWriter`s are open concurrently (`filled_dem` in Pass B, `flow_direction` in Pass D, `flow_accumulation_sqmi` + `edge_contamination` in Pass E); account for `CogWriter` row-band memory inside `pipeline_tiled::plan()`, and place spools in `--scratch-dir` (or output dir) with clear disk-headroom reporting. |
-| **R7** | **`huc8_clip.py` (PR #680) breaking if native rasters are omitted.** | **Low–Medium** | `fim-commander` invokes `taudem-rs delineate --write-native-rasters`, guaranteeing `stream_mask.tif`, `catchment_labels.tif`, and `original_strahler_order.tif` exist alongside the 4 COGs. |
+| **R7** | **`huc8_clip.py` (PR #680) breaking if native rasters are omitted.** | **Low–Medium** | `fim-commander` invokes `taudem-fast delineate --write-native-rasters`, guaranteeing `stream_mask.tif`, `catchment_labels.tif`, and `original_strahler_order.tif` exist alongside the 4 COGs. |
 | **R8** | **US Survey Foot vs International Foot `area_sqmi` / `flow_accumulation_sqmi` drift.** | **Medium** | Verify `terrio`'s CRS linear-unit meters-per-unit factor matches `rasterio.crs.CRS.linear_units_factor` (`0.3048006096012192` for US Survey Foot, `0.3048` for International Foot, `1.0` for meters), and test on both US-ft (ELC, Guadalupe) and meter (Spring Creek, RAS 7.0) terrains! |
 
 ---
@@ -662,7 +662,7 @@ Projections calibrated directly from measured Phase 1 CLB-t3 numbers (6 cores, I
 
 ### Comparison vs Legacy Baseline
 
-| Terrain | Cells | Legacy C++/MPI + Python | PR #676 Hybrid (Rust D8 only) | Phase 2 `taudem-rs delineate` (Projected) | End-to-End Speedup |
+| Terrain | Cells | Legacy C++/MPI + Python | PR #676 Hybrid (Rust D8 only) | Phase 2 `taudem-fast delineate` (Projected) | End-to-End Speedup |
 |---|---|---|---|---|---|
 | Upper Guadalupe | 76.8M | 153.6 s | 119.6 s | **~7–9 s** | **~17×–22×** |
 | Middle Guadalupe | 601.3M | >1,400 s (D8 alone 1,283 s) | ~200+ s | **~50–58 s** | **~25×+** |

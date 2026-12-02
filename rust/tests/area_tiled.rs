@@ -11,14 +11,14 @@ use std::sync::Mutex;
 
 use support::fixtures::{Category, Fixture, Input, NODATA, THREADS, TILE_SIZES, large_suite};
 use support::harness::{Layer, assert_suite, compare, reference, stage};
-use taudem_rs::area_tiled::{
+use taudem_fast::area_tiled::{
     AreaOptions, AreaScratch, AreaTiles, Arithmetic, GridDirections, StoredDirections,
     TiledAreaOptions, TiledAreaStats, area_d8_tiled, area_d8_tiled_outputs,
 };
-use taudem_rs::tiling::{
+use taudem_fast::tiling::{
     BorderTable, CacheConfig, Rect, StoreOptions, Tier, TileCache, TileId, TileSpec,
 };
-use taudem_rs::{DIRECTION_NODATA, SCALAR_NODATA, area_d8, area_d8_dual};
+use taudem_fast::{DIRECTION_NODATA, SCALAR_NODATA, area_d8, area_d8_dual};
 
 /// Runs tiled AreaD8 on a fixture's codes and gathers the tiles' areas.
 fn run_tiled(
@@ -316,7 +316,7 @@ fn kernels_compose_for_a_fused_pipeline() {
     let tiles = AreaTiles::new(spec, AreaOptions::new(f.check_contamination)).unwrap();
     let mut scratch = AreaScratch::new();
     let mut dir = Vec::new();
-    use taudem_rs::area_tiled::DirectionSource;
+    use taudem_fast::area_tiled::DirectionSource;
     for id in spec.row_major() {
         source
             .read_halo(id, &spec.halo_window(id), &mut dir)

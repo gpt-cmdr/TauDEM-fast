@@ -1,4 +1,4 @@
-# TauDEM C++ vs taudem-rs on real LiDAR terrains — CLB-t3, November 2026
+# TauDEM C++ vs taudem-fast on real LiDAR terrains — CLB-t3, November 2026
 
 Measured 2026-11-25/26 UTC on CLB-t3. Every input is a real HEC-RAS / FEMA LiDAR terrain; no synthetic DEMs are used in the main results (a short synthetic appendix from an earlier, interrupted sweep is labelled as such).
 
@@ -6,13 +6,13 @@ Measured 2026-11-25/26 UTC on CLB-t3. Every input is a real HEC-RAS / FEMA LiDAR
 
 - **CLB-t3**: Proxmox guest, Debian 12.12, kernel 7.0.14-23-pve. Intel Core i9-11900 @ 2.50 GHz, 6 cores visible to the guest (SMT off), governor `powersave`. 32 GiB RAM, 512 MiB swap. The 80% RAM budget used by the memory guard is 25.6 GiB.
 - Inputs and outputs on local `/home/clb/scratch` (ZFS on SSD, lz4 dataset). Terrains were copied from the NAS before timing; copy time is not counted. Each configuration ran alone, with the input read once (prefetch) before each run.
-- **taudem-rs** `rust-port` @ `fca2623` ("Accumulate AreaD8 in parallel"), `cargo build --release --locked`, Rust 1.99.0, binary sha256 `93df90ac…`. Used for every in-memory Rust row and the parity reference. The streaming section uses `main` @ `7ba87f4` (sha256 `d7740f48…`).
+- **taudem-fast** `rust-port` @ `fca2623` ("Accumulate AreaD8 in parallel"), `cargo build --release --locked`, Rust 1.99.0, binary sha256 `93df90ac…`. Used for every in-memory Rust row and the parity reference. The streaming section uses `main` @ `7ba87f4` (sha256 `d7740f48…`).
 - **C++ TauDEM** 5.6.0-beta, the Linux build from the earlier CLB-t3 sweep at `/home/clb/scratch/taudem-bench-clb-t3-2026-11-25/build-cpp/src` (source `86b02be`, whose `src/` matches upstream Develop `b994ed2`). CMake, GCC 12.2.0 `-O3 -DNDEBUG`, MPICH/Hydra 4.0.2, GDAL 3.6.2. sha256 pitremove `011d7aff…`, d8flowdir `b113a06f…`, aread8 `cbb63d44…`.
 - Harness: `real/realbench.py` in the scratch directory (wraps the same process-tree sampler as `bench/bench.py`; adds `--profile-json` per run, a 3 h chain cap for C++, and a RAM guard). Python 3.14.8, rasterio 1.5.2 (GDAL 3.12.2), psutil 7.2.2.
 
 ## Protocol
 
-- Chain: PitRemove → D8FlowDir → AreaD8, writing fel, p, sd8 and ad8. Rust ran fused (`taudem-rs pipeline`) and as three separate tools, with `RAYON_NUM_THREADS` 1 and 6, 3 repeats each, `--profile-json` saved for every run. Wall is the median.
+- Chain: PitRemove → D8FlowDir → AreaD8, writing fel, p, sd8 and ad8. Rust ran fused (`taudem-fast pipeline`) and as three separate tools, with `RAYON_NUM_THREADS` 1 and 6, 3 repeats each, `--profile-json` saved for every run. Wall is the median.
 - C++ ran under `mpiexec.hydra -n {6,4,1}`, one run per rank count, with a 3 h cap on the whole chain.
 - Wall includes process (and MPI) launch. Peak RSS is the highest per-step sum of every worker process's VmHWM (summed over ranks for C++). B/cell divides peak RSS by total cells (nodata included).
 - Read, compute and write are the tools' own printed times summed over the chain (Rust: the profile's read/compute/write).
@@ -20,7 +20,7 @@ Measured 2026-11-25/26 UTC on CLB-t3. Every input is a real HEC-RAS / FEMA LiDAR
 
 ## Terrains
 
-Flat cells are cells that D8FlowDir must route across flats after filling (taudem-rs counter `d8.flat_cells`); the fraction is of valid (non-nodata) cells.
+Flat cells are cells that D8FlowDir must route across flats after filling (taudem-fast counter `d8.flat_cells`); the fraction is of valid (non-nodata) cells.
 
 | Terrain | File | W × H | Cells | Valid cells | Flat cells | Flat fraction | Cell size | Layout | Size |
 |---|---|---|---|---|---|---|---|---|---|
@@ -132,7 +132,7 @@ Wall: median [min, max] over the runs (C++ n = 1). Phase times are medians summe
 
 ## Streaming (tiled) pipeline — `main` @ 7ba87f4
 
-`taudem-rs pipeline --mode tiled --max-memory <cap> --scratch-dir <local scratch>`, 6 threads. Amite and ELC: 3 repeats per cap, plus 3 in-memory runs of the same 7ba87f4 binary (`--mode in-memory`) as a same-build control. Tickfaw: one run per cap. Spill is what the tile cache wrote to the scratch directory (`tiles.spill_write_bytes`); peak spilled is the most held on disk at once.
+`taudem-fast pipeline --mode tiled --max-memory <cap> --scratch-dir <local scratch>`, 6 threads. Amite and ELC: 3 repeats per cap, plus 3 in-memory runs of the same 7ba87f4 binary (`--mode in-memory`) as a same-build control. Tickfaw: one run per cap. Spill is what the tile cache wrote to the scratch directory (`tiles.spill_write_bytes`); peak spilled is the most held on disk at once.
 
 | Terrain | Cells | Mode | n | Wall s [min, max] | vs in-memory fca2623 | Peak RSS GiB | B/cell | Spill written GiB | Peak spilled GiB | Scratch peak GiB | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -165,7 +165,7 @@ Output identity (`bench/parity.py compare`, exact-match cells / valid cells):
 |---|---|
 | C++ on ELC, Amite and Tickfaw | Exceeds RAM. Measured C++ peak is 23.5–26.7 B/cell (summed over ranks) at 6e8–9e8 cells, so these need ≈25–28, 28–32 and 87–99 GiB against a 25.6 GiB (80%) guard. |
 | C++ on CUDEM at 1 and 6 ranks | The coordinator allowed one configuration. 4 ranks was chosen because it was the fastest rank count on every terrain C++ finished, and its predicted ≈22.5 GiB fit the guard. It peaked at 22.3 GiB and hit the 3 h cap in D8FlowDir. |
-| taudem-rs in-memory on Tickfaw | Needs ≈34 GiB at ~9 B/cell. Run tiled instead (streaming section). |
+| taudem-fast in-memory on Tickfaw | Needs ≈34 GiB at ~9 B/cell. Run tiled instead (streaming section). |
 | Spring River `Terrain (2).ep_extend.tif` | Not found. The Windows path (`G:\GH\ras-commander-docs\working\spring-river-source-local-20260718`) has no counterpart on the NAS mounts. A bounded `find` of `/mnt/h/CLB-Repos` (maxdepth 7) found no match; broader searches of `/mnt/h/CLB-Repos`, `/mnt/clb-active-projects` and `/mnt/clb-scratch` hit their 120 s timeouts. |
 | Spring Creek and RAS 70 template from `H:\work\TauDEM-fast-terrains` | Spring Creek was copied and used. The RAS 70 template was byte-identical (`cmp`) to the copy already staged, so it was not copied again. |
 
@@ -183,11 +183,11 @@ Output identity (`bench/parity.py compare`, exact-match cells / valid cells):
 
 ## Earlier synthetic sweep (stopped)
 
-A sweep started earlier on CLB-t3 (`resume-series.py`, older taudem-rs at `86b02be`, synthetic DEMs only) was still running when this work began. It was stopped on 2026-11-25 at 20:59 UTC. The publish waiter (PID 1690899) was stopped first so the driver's exit could not trigger a publish. Then the driver (1690898) and its running `taudem-rs pipeline` child (1730153, 100M flat-light, 1 thread, fused) were stopped with SIGTERM. The queued publish scripts were renamed `*.disabled-2026-11-25`; nothing was published. All completed result files were kept under `/home/clb/scratch/taudem-bench-clb-t3-2026-11-25/results`.
+A sweep started earlier on CLB-t3 (`resume-series.py`, older taudem-fast at `86b02be`, synthetic DEMs only) was still running when this work began. It was stopped on 2026-11-25 at 20:59 UTC. The publish waiter (PID 1690899) was stopped first so the driver's exit could not trigger a publish. Then the driver (1690898) and its running `taudem-fast pipeline` child (1730153, 100M flat-light, 1 thread, fused) were stopped with SIGTERM. The queued publish scripts were renamed `*.disabled-2026-11-25`; nothing was published. All completed result files were kept under `/home/clb/scratch/taudem-bench-clb-t3-2026-11-25/results`.
 
 Completed before the stop: the whole 10M tier (both recipes, C++ 1/4/6/8 ranks, Rust 1/4/6/8 threads), Rust on 100M default, C++ 100M default at 4 ranks (4,131 s) and 6 ranks (3,556 s), and Rust 100M flat-light separate at 1 thread. **The 1-rank C++ 100M default run did not finish.** Its D8FlowDir process disappeared at ≥ 7,235 s of chain time, and no result was recorded.
 
-### Appendix: synthetic 10M results (SYNTHETIC — older taudem-rs `86b02be`, not comparable to the main tables)
+### Appendix: synthetic 10M results (SYNTHETIC — older taudem-fast `86b02be`, not comparable to the main tables)
 
 | Synthetic DEM (10,000,000 cells) | C++ best | Rust best | C++ / Rust | C++ peak MiB | Rust peak MiB |
 |---|---|---|---|---|---|

@@ -124,7 +124,7 @@ then repeat using `--mode in-memory` for the reference.
 
 ```powershell
 $env:RAYON_NUM_THREADS = "6"
-taudem-rs delineate -z $dem --out $out --stream-area-sqmi 1 --mode tiled `
+taudem-fast delineate -z $dem --out $out --stream-area-sqmi 1 --mode tiled `
   --max-memory $cap --scratch-dir $scratch --profile-json "$out/profile.json" `
   --receipt-json "$out/receipt.json"
 ```

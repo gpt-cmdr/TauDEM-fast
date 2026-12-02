@@ -11,7 +11,7 @@ The ELC 2022 LiDAR + CoNED DEM has 35,999 columns and 31,635 rows
 `609f77589cb209082d1ae705747723052c9c99db29cc5639a45b7091eab6bc33`.
 [Source terrain inventory](clb-t3-real-lidar-2026-11.md)
 
-After PR #51, tiled `taudem-rs delineate` on ELC still spent 21–29 s in
+After PR #51, tiled `taudem-fast delineate` on ELC still spent 21–29 s in
 `finish_cogs` waiting on COG writers after watershed tile labeling, with total
 wall times of 106.5–120.1 s across `--max-memory 2G`, `4G`, and `8G`. Three
 bottlenecks drove that tail:

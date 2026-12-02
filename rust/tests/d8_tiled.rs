@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use support::fixtures::{Fixture, NODATA, THREADS, TILE_SIZES, suite};
 use support::harness::{Layer, assert_suite, reference, stage};
-use taudem_rs::d8_tiled::{D8Outcome, D8TileStats, SteepSchedule, d8_flow_tiled, halo_from_grid};
-use taudem_rs::tiling::{CacheConfig, TileCache, TileSpec};
-use taudem_rs::{FEL_NODATA, Grid, d8_flow, pit_remove};
+use taudem_fast::d8_tiled::{D8Outcome, D8TileStats, SteepSchedule, d8_flow_tiled, halo_from_grid};
+use taudem_fast::tiling::{CacheConfig, TileCache, TileSpec};
+use taudem_fast::{FEL_NODATA, Grid, d8_flow, pit_remove};
 
 /// The outputs of a tiled run.
 struct Tiled {

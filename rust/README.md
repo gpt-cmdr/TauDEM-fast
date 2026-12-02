@@ -1,20 +1,20 @@
 # TauDEM Rust stage one
 
 Build with `cargo build --release --locked` from this directory. The executable
-is `target/release/taudem-rs` (`.exe` on Windows). Set `RAYON_NUM_THREADS` to
+is `target/release/taudem-fast` (`.exe` on Windows). Set `RAYON_NUM_THREADS` to
 limit the number of compute and GeoTIFF worker threads.
 
 ```text
-taudem-rs pitremove -z dem.tif -fel fel.tif [-4] [-depmask mask.tif]
-taudem-rs d8flowdir -fel fel.tif -p p.tif -sd8 sd8.tif
-taudem-rs aread8 -p p.tif -ad8 ad8.tif [-nc | --ad8-nc ad8nc.tif] [--exact-area]
-taudem-rs threshold -ssa area.tif -src src.tif [-thresh 100] [-mask mask.tif]
-taudem-rs pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8.tif]
+taudem-fast pitremove -z dem.tif -fel fel.tif [-4] [-depmask mask.tif]
+taudem-fast d8flowdir -fel fel.tif -p p.tif -sd8 sd8.tif
+taudem-fast aread8 -p p.tif -ad8 ad8.tif [-nc | --ad8-nc ad8nc.tif] [--exact-area]
+taudem-fast threshold -ssa area.tif -src src.tif [-thresh 100] [-mask mask.tif]
+taudem-fast pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8.tif]
                    [-4] [-depmask mask.tif] [-nc | --ad8-nc ad8nc.tif]
                    [-src src.tif [-thresh 100]]
-taudem-rs polygonize -w w.tif -fel fel.tif -checked ad8.tif -net net.shp -o DIR [...]
-taudem-rs edge-qa -fel fel.tif -checked ad8.tif -qa qa.json [...]
-taudem-rs delineate -z dem.tif --out DIR (--stream-area-sqmi SQMI | --thresh CELLS) [...]
+taudem-fast polygonize -w w.tif -fel fel.tif -checked ad8.tif -net net.shp -o DIR [...]
+taudem-fast edge-qa -fel fel.tif -checked ad8.tif -qa qa.json [...]
+taudem-fast delineate -z dem.tif --out DIR (--stream-area-sqmi SQMI | --thresh CELLS) [...]
 ```
 
 Every subcommand also accepts `--profile-json PATH`. The JSON file has the
@@ -64,7 +64,7 @@ The estimate is 48 MiB plus a measured peak per cell: PitRemove 6.5 bytes
 per cell or 10 with a mask. An explicit tile side can be
 16 through 4096 if the working buffers and perimeters fit the budget.
 
-The tiled pipeline is fused (`taudem_rs::pipeline_tiled`): the DEM is read
+The tiled pipeline is fused (`taudem_fast::pipeline_tiled`): the DEM is read
 once, PitRemove hands each filled tile with its exact one-cell halo
 straight to D8FlowDir, D8FlowDir's final directions go to AreaD8 through
 the tile cache, and requested outputs are written by background tile
@@ -93,7 +93,7 @@ consumer. The library's `tiling` module holds the shared infrastructure
 tables, a background GeoTIFF tile writer, and the worker threads); see
 `docs/rust-port/STREAMING.md` section 3.
 
-Tiled AreaD8 (`taudem_rs::area_tiled`) follows Barnes (2017),
+Tiled AreaD8 (`taudem_fast::area_tiled`) follows Barnes (2017),
 [doi:10.1016/j.envsoft.2017.02.022](https://doi.org/10.1016/j.envsoft.2017.02.022):
 each tile is accumulated alone, the tiles' perimeter exits form a graph
 solved with exact integer counts, and a second pass injects each tile's
@@ -118,12 +118,12 @@ imposed directions (`-sfdr`) are future work.
 ## Catchment polygons, GeoParquet and coverage QA
 
 ```text
-taudem-rs polygonize -w catchment_labels.tif -fel filled_dem.tif -checked d8_area_checked.tif
+taudem-fast polygonize -w catchment_labels.tif -fel filled_dem.tif -checked d8_area_checked.tif
                      -net streams.shp -o DIR
                      [--parent-domain POLYGONS [--subject-area POLYGONS]] [--no-edge-check]
                      [--flow-direction-method d8|dinfinity] [--band-rows ROWS]
                      [--subcatchments PATH] [--streams PATH] [--outlets PATH] [--qa PATH]
-taudem-rs edge-qa    -fel filled_dem.tif -checked d8_area_checked.tif -qa qa.json
+taudem-fast edge-qa    -fel filled_dem.tif -checked d8_area_checked.tif -qa qa.json
                      [--parent-domain POLYGONS [--subject-area POLYGONS]] [--no-edge-check]
 ```
 
@@ -134,7 +134,7 @@ writes and `delineation_edge_qa` of `write_delineation_artifacts`. It writes
 `qa.json` into `DIR`. A cell belongs to a catchment when the filled DEM is
 not nodata and its label is not nodata and at least zero (label 0 is TauDEM's
 first link). Each label's 4-connected regions are dissolved into one
-`Polygon` or `MultiPolygon` (`taudem_rs::polygonize`, the specification is
+`Polygon` or `MultiPolygon` (`taudem_fast::polygonize`, the specification is
 `docs/rust-port/SCOPE-DELINEATE.md` section 2.2): vertices are grid corners
 mapped as GDAL maps them, `(gt0 + c * gt1) + r * gt2`, rings keep only
 turning vertices, diagonal contacts are pinch points, and `area_sqmi` is
@@ -151,7 +151,7 @@ raster's, read from its WKT; for streams the `.prj`'s EPSG definition).
 two-space indent). Area-of-interest polygons (GeoParquet, GeoJSON or
 shapefile) must already be in the DEM's CRS: fim-commander reprojects them
 with pyproj and writes them in DEM CRS. They are burned as GDAL's
-`all_touched` rasterizer burns them (`taudem_rs::aoi`, adapted from
+`all_touched` rasterizer burns them (`taudem_fast::aoi`, adapted from
 terrio's MIT port of GDAL), one band of rows at a time.
 
 The raster is read once, in bands of vertex rows traced in parallel; only
@@ -163,7 +163,7 @@ labels each); the output never depends on it. `--mode`, `--max-memory` and
 `--tile-size` do not apply to these subcommands.
 
 `bench/polygonize_parity.py` runs fim-commander's Python path and
-`taudem-rs polygonize` on the same inputs and applies the canonical gate
+`taudem-fast polygonize` on the same inputs and applies the canonical gate
 (see `bench/README.md`).
 
 ## COG products for fim-commander
@@ -189,7 +189,7 @@ to one tile with GDAL's default resampling, BigTIFF only when needed,
 on Spring Creek, and the files pass rio-cogeo's and GDAL 3.13's COG
 validators; only their sizes differ by under 2% (terrio's LZW encoder);
 `bench/cog_compare.py` compares them. The `cog` library module
-(`taudem_rs::cog`) holds the conversions, `CogFile` (rows from the top)
+(`taudem_fast::cog`) holds the conversions, `CogFile` (rows from the top)
 and `CogTiles` (tiles in any order), for the fused `delineate` command.
 
 In memory each product is written from the whole grids in 512-row slabs
@@ -206,7 +206,7 @@ budget. Tiled and in-memory COGs are byte for byte identical.
 ## Fused delineation for fim-commander
 
 ```text
-taudem-rs delineate -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
+taudem-fast delineate -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
                     [--emulate-ranks N] [--no-edge-check]
                     [--flow-direction-method d8|dinfinity]
                     [--parent-domain POLYGONS [--subject-area POLYGONS]]
@@ -296,7 +296,7 @@ the profile and receipt record `memory_budget_raise` with `requested_bytes`,
 the execution mode. See the [tiled planner and parity results](../bench/results/wp-d7b-tiled-delineate-2026-12.md).
 
 `bench/delineate_e2e.py` runs the legacy stage (C++ TauDEM under MPI, or the
-separate taudem-rs commands, then fim-commander's Python) and `delineate` on
+separate taudem-fast commands, then fim-commander's Python) and `delineate` on
 one DEM and compares every output with the gates of `cog_compare.py` and
 `polygonize_parity.py`, native rasters bit for bit
 (`bench/results/wp-d5-delineate-2026-12.md`).

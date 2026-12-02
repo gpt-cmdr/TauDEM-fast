@@ -6,7 +6,7 @@ the JSON config files that live next to this module (tools.json, cases.json).
 Environment variables (all optional; CLI args win):
   TAUDEM_TEST_DATA   path to a TauDEM-Test-Data checkout (has Input/ and ReferenceResult/)
   TAUDEM_CPP_DIR     directory holding the C++ TauDEM executables (PitRemove[.exe], ...)
-  TAUDEM_RS_BIN      path to the taudem-rs binary
+  TAUDEM_FAST_BIN      path to the taudem-fast binary
   TAUDEM_BENCH_WORK  scratch/output root (default: <system temp>/taudem-bench)
   MPIEXEC            mpiexec/mpirun to use for the C++ implementation
 """
@@ -76,7 +76,7 @@ class Impl:
     """One implementation under test.
 
     kind == "cpp": C++ TauDEM, one executable per tool, launched under mpiexec -n <ranks>.
-    kind == "rs":  taudem-rs, one binary with subcommands; ranks become a thread count
+    kind == "rs":  taudem-fast, one binary with subcommands; ranks become a thread count
                    when tools.json says how to pass it (flag and/or env var).
     """
 
@@ -103,9 +103,9 @@ class Impl:
                 sys.exit("C++ TauDEM dir unknown: use cpp:<dir> or set TAUDEM_CPP_DIR")
             return cls("cpp", Path(loc), label or "cpp", tools_cfg, find_mpiexec(mpiexec))
         if kind == "rs":
-            loc = loc or os.environ.get("TAUDEM_RS_BIN", "")
+            loc = loc or os.environ.get("TAUDEM_FAST_BIN", "")
             if not loc:
-                sys.exit("taudem-rs binary unknown: use rs:<path> or set TAUDEM_RS_BIN")
+                sys.exit("taudem-fast binary unknown: use rs:<path> or set TAUDEM_FAST_BIN")
             return cls("rs", Path(loc), label or "rs", tools_cfg)
         sys.exit(f"unknown implementation kind {kind!r} (expected cpp or rs)")
 

@@ -1434,7 +1434,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "taudem-rs"
+name = "taudem-fast"
 version = "0.1.0"
 dependencies = [
  "lz4_flex 0.14.2",

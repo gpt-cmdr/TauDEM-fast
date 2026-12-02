@@ -1,10 +1,10 @@
 # COG output (WP-D4): parity with fim-commander's rasterio COGs
 
-`taudem-rs pipeline --cog-dir DIR` writes the four Float32 COGs of
+`taudem-fast pipeline --cog-dir DIR` writes the four Float32 COGs of
 `fim-commander`'s `taudem-delineate` stage (`write_delineation_artifacts`,
 `methods/rog/delineate.py`): `filled_dem.tif`, `flow_direction.tif`,
 `flow_accumulation_sqmi.tif`, `edge_contamination.tif`, nodata -9999.
-The library API is `taudem_rs::cog` (conversions, `CogFile`, `CogTiles`) with
+The library API is `taudem_fast::cog` (conversions, `CogFile`, `CogTiles`) with
 `pipeline_tiled::pipeline_tiled_in`, `PipelineOptions::row_major` and
 `PipelineSinks::{directions, edge}` for the fused `delineate` command.
 
@@ -16,11 +16,11 @@ rio-cogeo 7.0.4 `cog_validate` and GDAL 3.13.3's
 
 ## Spring Creek (7,836 x 7,088 = 55.5 M cells, ftUS)
 
-`bench/cog_compare.py reference` builds the four COGs from taudem-rs's plain
+`bench/cog_compare.py reference` builds the four COGs from taudem-fast's plain
 `fel`, `p` and `ad8` GeoTIFFs (bit-identical to C++ TauDEM) exactly as
 `delineate.py` does; `compare` checks every level bit for bit.
 
-| product | full resolution | overviews (2x..32x) | nodata mask | profile | validators | bytes (rasterio / taudem-rs) |
+| product | full resolution | overviews (2x..32x) | nodata mask | profile | validators | bytes (rasterio / taudem-fast) |
 |---|---|---|---|---|---|---|
 | filled_dem | EXACT 55,537,740 | 5 levels EXACT | 0 mismatches | identical | both valid | 136,842,913 / 136,922,683 |
 | flow_direction | EXACT | 5 levels EXACT | 0 | identical | both valid | 62,890,176 / 62,887,643 |
@@ -40,7 +40,7 @@ tile layout bytes); the consumer reads pixels, so this is harmless.
 array by a Python float. `numpy.ma` wraps the float as a 0-d float64 array, so
 NEP 50's weak-scalar rule does not apply and the product is float64, cast to
 Float32 by the write. A first version that multiplied in Float32 differed by
-one ulp in 1.6 M of 55.5 M cells; taudem-rs now computes
+one ulp in 1.6 M of 55.5 M cells; taudem-fast now computes
 `f32(f64(area) * cell_area_sqft / 5280²)`.
 
 ## ELC (35,999 x 31,635 = 1.14 B cells, ftUS)
@@ -81,7 +81,7 @@ NumPy and writes the COGs with GDAL's default single-threaded COG driver.
 ## Reproduce
 
 ```text
-taudem-rs pipeline -z dem.tif -fel fel.tif -p p.tif -ad8 ad8.tif --cog-dir cogs
+taudem-fast pipeline -z dem.tif -fel fel.tif -p p.tif -ad8 ad8.tif --cog-dir cogs
 python bench/cog_compare.py reference --fel fel.tif --p p.tif --area ad8.tif --out ref \
     --fim-commander <fim-commander checkout>
 python bench/cog_compare.py compare ref cogs --gdal-python <python with osgeo_utils>
@@ -89,4 +89,4 @@ python bench/cog_compare.py derive --fel fel.tif --p p.tif --area ad8.tif cogs
 ```
 
 With `-nc`, pass the unchecked area as `--area` and a checked area
-(`taudem-rs aread8 -p p.tif -ad8 checked.tif`) as `--checked`.
+(`taudem-fast aread8 -p p.tif -ad8 checked.tif`) as `--checked`.

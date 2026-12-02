@@ -1,6 +1,6 @@
-# WP-D5: `taudem-rs delineate` end to end (2026-12)
+# WP-D5: `taudem-fast delineate` end to end (2026-12)
 
-`taudem-rs delineate` replaces fim-commander's whole `taudem-delineate` stage:
+`taudem-fast delineate` replaces fim-commander's whole `taudem-delineate` stage:
 the MPI chain that `build_taudem_commands` plans (PitRemove, D8FlowDir, AreaD8
 twice, Threshold, StreamNet) and the Python normalization of
 `read_taudem_outputs` and `write_delineation_artifacts`. It reads the DEM once.
@@ -47,11 +47,11 @@ Notes, the same in every case:
 * **`d8_slope` sign of zero.** On flat cells C++ D8FlowDir under MPI writes
   `-0.0` or `0.0` nondeterministically. Two C++ runs at 8 ranks on the same
   `filled_dem.tif` differ in 384,536 Spring Creek cells (0 to 21 on Logan),
-  only in the sign of a zero. taudem-rs is value-equal to every C++ run and
+  only in the sign of a zero. taudem-fast is value-equal to every C++ run and
   bit-equal to some (Logan: 0 cells against one of three C++ runs). The
   harness counts these cells as a note; any other bit difference fails.
 * **`streams.dbf` end marker.** TauDEM 5.3.7's bundled GDAL 2.1 writes no
-  `0x1A` end-of-file byte; taudem-rs writes it (as shapelib and current GDAL
+  `0x1A` end-of-file byte; taudem-fast writes it (as shapelib and current GDAL
   do). The records and field descriptors are byte-identical.
 * `streams.geoparquet`'s PROJJSON text differs from GeoPandas' only in
   `/base_crs/remarks`; the CRS compares equal (WP-D3).
@@ -172,11 +172,11 @@ overlap.
 uv venv venv --python 3.12
 uv pip install --python venv/Scripts/python.exe geopandas==1.2.0 numpy==2.4.4 pandas==2.3.3 pyarrow==25.0.1 pyogrio==0.13.0 pyproj==3.8.0 rasterio==1.5.2 shapely==2.1.2 rio-cogeo psutil
 $py = "venv/Scripts/python.exe"
-$a = "--rs rust/target/release/taudem-rs.exe --fim-delineate <fim-commander>/src/fim_commander/methods/rog/delineate.py --work <scratch>"
+$a = "--rs rust/target/release/taudem-fast.exe --fim-delineate <fim-commander>/src/fim_commander/methods/rog/delineate.py --work <scratch>"
 & $py bench/delineate_e2e.py $a testdata <TauDEM-Test-Data>
 & $py bench/delineate_e2e.py $a --stages --repeat 3 --rs-arg=--mode --rs-arg=in-memory case --dem springcreek.tif --name sc1 --stream-area-sqmi 1 --aoi
 & $py bench/delineate_e2e.py $a --rs-arg=--mode --rs-arg=tiled --rs-arg=--max-memory --rs-arg=2G case --dem springcreek.tif --name sc005 --stream-area-sqmi 0.05 --no-edge-check --aoi
 ```
 
-`--legacy rs` replaces the C++ chain with the separate taudem-rs commands
+`--legacy rs` replaces the C++ chain with the separate taudem-fast commands
 (no MPI needed). `--cpp-dir` and `MPIEXEC` locate C++ TauDEM and `mpiexec`.

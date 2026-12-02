@@ -3,9 +3,9 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use taudem_rs::profile;
-use taudem_rs::threshold::{STREAM_NODATA, threshold};
-use taudem_rs::tiling::{ExecutionOptions, TileSpec, auto_tile_size, workers};
+use taudem_fast::profile;
+use taudem_fast::threshold::{STREAM_NODATA, threshold};
+use taudem_fast::tiling::{ExecutionOptions, TileSpec, auto_tile_size, workers};
 
 use crate::io::{Raster, Result, tile_writer};
 

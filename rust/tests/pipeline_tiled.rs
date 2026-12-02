@@ -11,14 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use support::fixtures::{Fixture, THREADS, TILE_SIZES, suite};
 use support::harness::{Layer, assert_suite, reference, stage};
-use taudem_rs::area_d8;
-use taudem_rs::area_tiled::AreaOptions;
-use taudem_rs::d8_tiled::SteepSchedule;
-use taudem_rs::pipeline_tiled::{
+use taudem_fast::area_d8;
+use taudem_fast::area_tiled::AreaOptions;
+use taudem_fast::d8_tiled::SteepSchedule;
+use taudem_fast::pipeline_tiled::{
     PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, PipelineStats, pipeline_tiled,
     plan,
 };
-use taudem_rs::tiling::{CacheConfig, ExecutionOptions, HaloWindow, TileId, TileSpec, workers};
+use taudem_fast::tiling::{CacheConfig, ExecutionOptions, HaloWindow, TileId, TileSpec, workers};
 
 /// The outputs of a fused run, and its counters.
 struct Fused {
@@ -106,7 +106,7 @@ fn fused(
         delivered.fetch_add(data.len() as u64, Relaxed);
         Ok(())
     };
-    let ad8_sink = |id, rect: taudem_rs::tiling::Rect, data: &[f32]| {
+    let ad8_sink = |id, rect: taudem_fast::tiling::Rect, data: &[f32]| {
         assert_eq!(rect, spec.rect(id));
         place(&ad8, &spec, id, data, f32::is_nan);
         Ok(())

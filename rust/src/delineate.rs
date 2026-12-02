@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `taudem-rs delineate`: every product of fim-commander's `taudem-delineate`
+//! `taudem-fast delineate`: every product of fim-commander's `taudem-delineate`
 //! stage from a DEM, in one process that reads the DEM once.
 //!
 //! The legacy stage (`methods/rog/delineate.py`) runs C++ TauDEM PitRemove,
@@ -17,7 +17,7 @@
 //!    `flow_accumulation_sqmi` and `edge_contamination` COGs;
 //! 4. Threshold of the primary area and StreamNet with `--emulate-ranks N`;
 //! 5. the catchment polygons, stream and outlet tables and coverage QA of
-//!    `taudem-rs polygonize`.
+//!    `taudem-fast polygonize`.
 //!
 //! In memory each whole-grid buffer is dropped after its last consumer. The
 //! filled grid is needed by StreamNet only at stream cells, which are known
@@ -31,18 +31,18 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use taudem_rs::cog::{self, CogFile, CogProduct};
-use taudem_rs::polygonize::{self, BACKGROUND, LabelRows};
-use taudem_rs::profile;
-use taudem_rs::streamnet::{
+use taudem_fast::cog::{self, CogFile, CogProduct};
+use taudem_fast::polygonize::{self, BACKGROUND, LabelRows};
+use taudem_fast::profile;
+use taudem_fast::streamnet::{
     DecimalTies, StreamGeometry, StreamOptions, StreamSample, WATERSHED_NODATA, stream_cells,
     streamnet, write_shapefile_with_ties, write_tree_and_coords_with_ties,
 };
-use taudem_rs::threshold::{STREAM_NODATA, threshold};
-use taudem_rs::tiling::{
+use taudem_fast::threshold::{STREAM_NODATA, threshold};
+use taudem_fast::tiling::{
     ExecutionMode, ExecutionOptions, TileElement, decode_tile, encode_tile, parse_bytes,
 };
-use taudem_rs::{
+use taudem_fast::{
     ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8_dual, area_dinf_dual, d8_steep,
     dinf_flow, pit_remove,
 };
@@ -54,7 +54,7 @@ use crate::polygonize_cmd::{
 };
 
 pub const HELP: &str = "\
-taudem-rs delineate  -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
+taudem-fast delineate  -z DEM --out DIR (--stream-area-sqmi SQMI | --thresh CELLS)
                          [--emulate-ranks N] [--no-edge-check]
                          [--flow-direction-method d8|dinfinity]
                          [--parent-domain POLYGONS [--subject-area POLYGONS]]
@@ -628,7 +628,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Some(path) = &request.profile {
         let json = profile::report().to_json(
             &[
-                ("tool", profile::quote("taudem-rs")),
+                ("tool", profile::quote("taudem-fast")),
                 ("version", profile::quote(env!("CARGO_PKG_VERSION"))),
                 ("command", profile::quote("delineate")),
                 ("threads", rayon::current_num_threads().to_string()),
@@ -1336,7 +1336,7 @@ fn vectors(
     info: &GridInfo,
     qa: &Qa,
     grid: Grid,
-    links: &[taudem_rs::streamnet::StreamLink],
+    links: &[taudem_fast::streamnet::StreamLink],
     labels: &[i32],
     valid: &[u64],
     edge: &[u64],
@@ -1363,7 +1363,7 @@ fn vectors(
 pub(crate) fn write_streams(
     context: &mut Context<'_>,
     info: &GridInfo,
-    links: &[taudem_rs::streamnet::StreamLink],
+    links: &[taudem_fast::streamnet::StreamLink],
 ) -> Result<crate::polygonize_cmd::Streams> {
     let request = context.request;
     let stage = context.stages.begin("write.streams");
@@ -1373,7 +1373,7 @@ pub(crate) fn write_streams(
             let dir = request
                 .execution
                 .scratch_dir()
-                .join(format!("taudem-rs-delineate-{}", std::process::id()));
+                .join(format!("taudem-fast-delineate-{}", std::process::id()));
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("creating {}: {e}", dir.display()))?;
             (dir.join("streams.shp"), TempDir(Some(dir)))
@@ -1526,11 +1526,11 @@ fn receipt(
     let (process_peak, process_commit) = profile::process_peaks();
     let cutoff = &context.cutoff;
     json!({
-        "tool": "taudem-rs",
+        "tool": "taudem-fast",
         "command": "delineate",
         "version": env!("CARGO_PKG_VERSION"),
-        "git_sha": env!("TAUDEM_RS_GIT_SHA"),
-        "terrio_source": env!("TAUDEM_RS_TERRIO_SOURCE"),
+        "git_sha": env!("TAUDEM_FAST_GIT_SHA"),
+        "terrio_source": env!("TAUDEM_FAST_TERRIO_SOURCE"),
         "argv": request.argv,
         "threads": rayon::current_num_threads(),
         "mode": if tiled { "tiled" } else { "in-memory" },
@@ -1692,9 +1692,9 @@ mod tests {
         // Python on ELC (3 ftUS cells), with rasterio's linear_units_factor:
         // format(1.0 * 5280.0**2 / (3.0 * (0.30480060960121924 / 0.3048))**2, ".17g")
         let wkt = r#"PROJCS["x",GEOGCS["NAD83",DATUM["d",SPHEROID["GRS 1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],UNIT["US survey foot",0.304800609601219]]"#;
-        let metres = taudem_rs::cog::linear_unit_metres(wkt).unwrap();
+        let metres = taudem_fast::cog::linear_unit_metres(wkt).unwrap();
         let spacing = 3.0f64.abs() * (metres / 0.3048);
-        let cells = 1.0 * taudem_rs::cog::SQFT_PER_SQMI / (spacing * spacing);
+        let cells = 1.0 * taudem_fast::cog::SQFT_PER_SQMI / (spacing * spacing);
         assert_eq!(python_g17(cells), "3097587.609612389");
     }
 }

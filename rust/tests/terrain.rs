@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use taudem_rs::{
+use taudem_fast::{
     DIRECTION_NODATA as ND, FEL_NODATA, Grid, PipelineOptions, Retain, SCALAR_NODATA, area_d8,
     d8_flow, pipeline, pit_remove,
 };

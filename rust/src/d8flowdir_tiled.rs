@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `d8flowdir --mode tiled`: tiles of the filled DEM are read with a 1-cell
 //! halo in parallel, and `-sd8` and `-p` are written by background tile
-//! writers while the tiled kernels (`taudem_rs::d8_tiled`) run within
+//! writers while the tiled kernels (`taudem_fast::d8_tiled`) run within
 //! `--max-memory`.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use taudem_rs::d8_tiled::{
+use taudem_fast::d8_tiled::{
     D8Outcome, D8TileStats, SteepSchedule, WORK_BYTES_PER_CELL, d8_flow_tiled, tile_size_for_budget,
 };
-use taudem_rs::tiling::{
+use taudem_fast::tiling::{
     ExecutionOptions, HaloWindow, TileCache, TileId, TileSpec, auto_tile_size, workers,
 };
-use taudem_rs::{DIRECTION_NODATA, SCALAR_NODATA, profile};
+use taudem_fast::{DIRECTION_NODATA, SCALAR_NODATA, profile};
 
 use crate::io::{P_NODATA, Raster, Result, band_bytes, tile_writer};
 

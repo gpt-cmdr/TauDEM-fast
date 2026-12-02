@@ -1,7 +1,7 @@
 [project]
 name = "taudem-bench"
 version = "0.1.0"
-description = "Parity and benchmark harness for TauDEM (C++) and taudem-rs"
+description = "Parity and benchmark harness for TauDEM (C++) and taudem-fast"
 requires-python = ">=3.10"
 dependencies = [
   "numpy>=1.26",

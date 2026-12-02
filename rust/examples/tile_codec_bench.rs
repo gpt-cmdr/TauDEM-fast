@@ -15,8 +15,8 @@
 use std::time::Instant;
 
 use rayon::prelude::*;
-use taudem_rs::tiling::{Prefilter, TileElement, TileSpec, decode_tile, encode_tile};
-use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, Grid, area_d8, d8_flow, pit_remove};
+use taudem_fast::tiling::{Prefilter, TileElement, TileSpec, decode_tile, encode_tile};
+use taudem_fast::{DIRECTION_NODATA, FEL_NODATA, Grid, area_d8, d8_flow, pit_remove};
 use terrio::{DataType, Window};
 
 fn tiles<T: Copy>(spec: &TileSpec, values: &[T]) -> Vec<Vec<T>> {

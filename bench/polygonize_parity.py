@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Parity harness for `taudem-rs polygonize` / `edge-qa` (WP-D3).
+"""Parity harness for `taudem-fast polygonize` / `edge-qa` (WP-D3).
 
 Runs fim-commander's legacy Python path (``read_taudem_outputs``,
 ``delineation_edge_qa`` and ``write_delineation_artifacts`` from
-``fim_commander/methods/rog/delineate.py``) and ``taudem-rs polygonize`` on the
+``fim_commander/methods/rog/delineate.py``) and ``taudem-fast polygonize`` on the
 same TauDEM outputs and applies the canonical gate of
 docs/rust-port/SCOPE-DELINEATE.md section 2.2:
 
@@ -19,7 +19,7 @@ docs/rust-port/SCOPE-DELINEATE.md section 2.2:
 Use the venv pinned to fim-commander's ``containers/taudem-stage/requirements.lock``
 (geopandas 1.2.0, pandas 2.3.3, pyarrow 25.0.1, rasterio 1.5.2, shapely 2.1.2).
 
-    python polygonize_parity.py synthetic --rs taudem-rs --fim-delineate delineate.py --work DIR
+    python polygonize_parity.py synthetic --rs taudem-fast --fim-delineate delineate.py --work DIR
     python polygonize_parity.py case DIR --rs ... --fim-delineate ... [--parent P] [--subject S] [--time]
 
 A case directory holds fim-commander's canonical names: filled_dem.tif, d8.tif,
@@ -120,7 +120,7 @@ def run_rust(rs: str, case: Path, out: Path, parent: Path | None = None, subject
     result = subprocess.run(argv, capture_output=True, text=True)
     elapsed = time.perf_counter() - start
     if result.returncode != 0:
-        raise RuntimeError(f"taudem-rs failed: {result.stderr.strip()}")
+        raise RuntimeError(f"taudem-fast failed: {result.stderr.strip()}")
     return elapsed
 
 
@@ -557,7 +557,7 @@ def cmd_case(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rs", required=True, help="taudem-rs executable")
+    parser.add_argument("--rs", required=True, help="taudem-fast executable")
     parser.add_argument("--fim-delineate", required=True, help="fim-commander methods/rog/delineate.py")
     parser.add_argument("--work", required=True, help="scratch directory")
     sub = parser.add_subparsers(dest="command", required=True)

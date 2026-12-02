@@ -6,7 +6,7 @@ use crate::{
     Timings,
     io::{Product, Raster, Result, write},
 };
-use taudem_rs::{
+use taudem_fast::{
     profile,
     streamnet::{
         StreamGeometry, StreamOptions, StreamSample, WATERSHED_NODATA, stream_cells, streamnet,

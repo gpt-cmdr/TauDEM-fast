@@ -1,6 +1,8 @@
 # TauDEM parity and benchmark harness
 
-These tools check that `taudem-rs`, the Rust rewrite in `../rust`, gives the same
+The binary was renamed from `taudem-rs` for v0.1.0. Historical revisions still build under that name, so use the executable from the revision being reproduced.
+
+These tools check that `taudem-fast`, the Rust rewrite in `../rust`, gives the same
 results as C++ TauDEM, and measure both on large terrains. Only scripts and
 configuration are in the repository. Test data, synthetic DEMs, scratch outputs and
 results all live outside it.
@@ -8,14 +10,14 @@ results all live outside it.
 | file | purpose |
 |---|---|
 | `parity.py` | Runs an implementation over the TauDEM-Test-Data cases and compares its outputs with `ReferenceResult`. `parity.py compare A B` compares any two rasters or directories. |
-| `bench.py` | Times pitremove → d8flowdir → aread8 (as separate tools, plus the fused `taudem-rs pipeline`) and records peak memory, TauDEM phase timings and output sizes. `bench.py summarize` turns the results into markdown. |
+| `bench.py` | Times pitremove → d8flowdir → aread8 (as separate tools, plus the fused `taudem-fast pipeline`) and records peak memory, TauDEM phase timings and output sizes. `bench.py summarize` turns the results into markdown. |
 | `make_dem.py` | Synthetic DEM generator for 1e6 to 1e9 cells. It writes a tiled, compressed GeoTIFF (BigTIFF when needed) that includes pits, broad flats, nodata holes and an irregular nodata edge. |
-| `polygonize_parity.py` | Runs fim-commander's Python catchment path (`read_taudem_outputs`, `delineation_edge_qa`, `write_delineation_artifacts`) and `taudem-rs polygonize` on the same TauDEM outputs and applies the canonical polygon gate: synthetic adversarial grids, TauDEM-Test-Data StreamNet outputs, or any case directory. Needs the `polygonize` extra (fim-commander's taudem-stage pins). Results: `results/wp-d3-polygonize-2026-12.md`. |
-| `delineate_e2e.py` | End-to-end check of `taudem-rs delineate`: runs fim-commander's legacy `taudem-delineate` stage (the MPI chain `build_taudem_commands` plans, C++ TauDEM or `--legacy rs`, then `read_taudem_outputs` and `write_delineation_artifacts`) and `delineate --write-native-rasters` on one DEM, and compares native rasters bit for bit, `stream_tree.dat`/`stream_coordinates.dat`/`streams.shp` byte for byte, the COGs with `cog_compare.py` and the GeoParquet and `qa.json` with `polygonize_parity.py`'s gate; times both. Needs the `polygonize` extra and rio-cogeo. Results: `results/wp-d5-delineate-2026-12.md`. |
+| `polygonize_parity.py` | Runs fim-commander's Python catchment path (`read_taudem_outputs`, `delineation_edge_qa`, `write_delineation_artifacts`) and `taudem-fast polygonize` on the same TauDEM outputs and applies the canonical polygon gate: synthetic adversarial grids, TauDEM-Test-Data StreamNet outputs, or any case directory. Needs the `polygonize` extra (fim-commander's taudem-stage pins). Results: `results/wp-d3-polygonize-2026-12.md`. |
+| `delineate_e2e.py` | End-to-end check of `taudem-fast delineate`: runs fim-commander's legacy `taudem-delineate` stage (the MPI chain `build_taudem_commands` plans, C++ TauDEM or `--legacy rs`, then `read_taudem_outputs` and `write_delineation_artifacts`) and `delineate --write-native-rasters` on one DEM, and compares native rasters bit for bit, `stream_tree.dat`/`stream_coordinates.dat`/`streams.shp` byte for byte, the COGs with `cog_compare.py` and the GeoParquet and `qa.json` with `polygonize_parity.py`'s gate; times both. Needs the `polygonize` extra and rio-cogeo. Results: `results/wp-d5-delineate-2026-12.md`. |
 | `rastercompare.py` | Streaming cell-by-cell comparison, used by both harnesses. Also runs on its own. |
 | `inventory.py` | Writes the test-data inventory in `TEST_DATA.md`. |
 | `cases.json` | Parity cases, transcribed from `testall.bat`: steps, rank counts, outputs, tags. |
-| `tools.json` | Maps each canonical tool to its C++ executable and its `taudem-rs` subcommand, says how a rank count becomes a Rust thread count, and holds the fused-pipeline argv. |
+| `tools.json` | Maps each canonical tool to its C++ executable and its `taudem-fast` subcommand, says how a rank count becomes a Rust thread count, and holds the fused-pipeline argv. |
 | `TEST_DATA.md` | What each test case contains (sizes, dtypes, nodata, CRS) and which tools it exercises. |
 
 ## Prerequisites
@@ -29,8 +31,8 @@ results all live outside it.
   * **Linux:** build TauDEM with CMake (`cmake -S src -B build && cmake --build build -j`)
     and use OpenMPI or MPICH `mpirun`/`mpiexec`. Lowercase executable names
     (`pitremove`, `d8flowdir`, `aread8`) are found automatically.
-* `taudem-rs`: `cargo build --release` in `../rust`. The binary is
-  `rust/target/release/taudem-rs(.exe)`.
+* `taudem-fast`: `cargo build --release` in `../rust`. The binary is
+  `rust/target/release/taudem-fast(.exe)`.
 * The test data: `git clone --depth 1 https://github.com/dtarb/TauDEM-Test-Data <dir>`
   (about 1.8 GB).
 
@@ -43,12 +45,12 @@ contains a machine-specific path.
 |---|---|
 | `TAUDEM_TEST_DATA` | TauDEM-Test-Data checkout (contains `Input/` and `ReferenceResult/`) |
 | `TAUDEM_CPP_DIR` | directory holding the C++ executables (the default for `--impl cpp`) |
-| `TAUDEM_RS_BIN` | path to the taudem-rs binary (the default for `--impl rs`) |
+| `TAUDEM_FAST_BIN` | path to the taudem-fast binary (the default for `--impl rs`) |
 | `TAUDEM_BENCH_WORK` | scratch and results root. Defaults to `<system temp>/taudem-bench`. Put it on a local disk with room for about 4 x 4 bytes x cells (more than 16 GB at 1e9 cells). Do not use a cloud-synced drive. |
 | `MPIEXEC` | MPI launcher, when it is not on PATH |
 
 An implementation is given as `cpp[:<exe dir>]` or `rs[:<binary>]`. You can add
-`=label` to tell two builds apart, for example `rs:old/taudem-rs.exe=rs-old`.
+`=label` to tell two builds apart, for example `rs:old/taudem-fast.exe=rs-old`.
 
 ## Parity
 
@@ -57,14 +59,14 @@ An implementation is given as `cpp[:<exe dir>]` or `rs[:<binary>]`. You can add
 $env:TAUDEM_TEST_DATA = "D:\data\TauDEM-Test-Data"
 $env:TAUDEM_BENCH_WORK = "D:\scratch\taudem-bench"
 python parity.py run --impl "cpp:C:\Program Files\TauDEM\TauDEM5Exe"
-python parity.py run --impl rs:..\rust\target\release\taudem-rs.exe --skip-tags ogr filegdb
+python parity.py run --impl rs:..\rust\target\release\taudem-fast.exe --skip-tags ogr filegdb
 python parity.py run --impl cpp --impl rs --cases Base,fts,Geographic
 ```
 
 ```bash
 # Linux
 export TAUDEM_TEST_DATA=~/data/TauDEM-Test-Data TAUDEM_BENCH_WORK=/scratch/taudem-bench
-python parity.py run --impl cpp:$HOME/TauDEM/build/src --impl rs:../rust/target/release/taudem-rs
+python parity.py run --impl cpp:$HOME/TauDEM/build/src --impl rs:../rust/target/release/taudem-fast
 ```
 
 * Each case copies `Input/<case>` into `<work>/parity/<impl>/<case>` and runs the
@@ -88,7 +90,7 @@ python parity.py run --impl cpp:$HOME/TauDEM/build/src --impl rs:../rust/target/
   * Use `--allow-crsdiff` so that `CRSDIFF` does not fail the run.
 * Results are written to `<work>/results/parity-<stamp>.json` and `.md`. The exit
   code is 0 only when every output is clean.
-* **Adding a tool to taudem-rs:** set its subcommand in `tools.json`. The cases in
+* **Adding a tool to taudem-fast:** set its subcommand in `tools.json`. The cases in
   `cases.json` that use the tool then run for rs. To add a case, copy the matching
   line from `testall.bat` into `cases.json`.
 
@@ -155,7 +157,7 @@ python make_dem.py --size 1e9 --out $TAUDEM_BENCH_WORK/dems/synth_1e9.tif   # ab
 
 ```bash
 python bench.py run --dem $TAUDEM_BENCH_WORK/dems/synth_1e7.tif \
-    --impl cpp:"C:/Program Files/TauDEM/TauDEM5Exe" --impl rs:../rust/target/release/taudem-rs.exe \
+    --impl cpp:"C:/Program Files/TauDEM/TauDEM5Exe" --impl rs:../rust/target/release/taudem-fast.exe \
     --ranks 1,2,4,8 --repeat 5 --label CLB04 --cross-check
 python bench.py summarize $TAUDEM_BENCH_WORK/results/bench-*.jsonl --out summary.md
 ```
@@ -163,7 +165,7 @@ python bench.py summarize $TAUDEM_BENCH_WORK/results/bench-*.jsonl --out summary
 * `--modes separate,fused`:
   * `separate` runs `pitremove -z dem -fel` → `d8flowdir -fel -p -sd8` → `aread8 -p -ad8`
     (aread8 with its default edge-contamination checking).
-  * `fused` makes a single `taudem-rs pipeline` call with the argv template from `tools.json`.
+  * `fused` makes a single `taudem-fast pipeline` call with the argv template from `tools.json`.
 * Ranks are MPI processes for C++. For rs, they are threads: `tools.json`
   `rs.threads_env` (default `RAYON_NUM_THREADS`) and/or `rs.threads_flag`.
 * Each invocation records:
@@ -203,15 +205,15 @@ python bench.py summarize $TAUDEM_BENCH_WORK/results/bench-*.jsonl --out summary
 1. Install Python 3.10 or newer and uv, or pip-install `numpy rasterio psutil`.
    Install the TauDEM 5.3.x installer (it includes GDAL) and Microsoft MPI v10.
 2. Get this `bench/` folder (clone the branch) and the test data clone. If it is
-   built there, also get `rust/target/release/taudem-rs.exe`.
+   built there, also get `rust/target/release/taudem-fast.exe`.
 3. In PowerShell:
    ```powershell
    cd <repo>\bench
    $env:TAUDEM_TEST_DATA="C:\data\TauDEM-Test-Data"; $env:TAUDEM_BENCH_WORK="C:\scratch\taudem-bench"
-   uv run python parity.py run --impl "cpp:C:\Program Files\TauDEM\TauDEM5Exe" --impl rs:..\rust\target\release\taudem-rs.exe
+   uv run python parity.py run --impl "cpp:C:\Program Files\TauDEM\TauDEM5Exe" --impl rs:..\rust\target\release\taudem-fast.exe
    foreach ($s in "1e7","1e8") { uv run python make_dem.py --size $s --out "$env:TAUDEM_BENCH_WORK\dems\synth_$s.tif" }
    uv run python bench.py run --dem "$env:TAUDEM_BENCH_WORK\dems\synth_1e7.tif" --dem "$env:TAUDEM_BENCH_WORK\dems\synth_1e8.tif" `
-     --impl "cpp:C:\Program Files\TauDEM\TauDEM5Exe" --impl rs:..\rust\target\release\taudem-rs.exe `
+     --impl "cpp:C:\Program Files\TauDEM\TauDEM5Exe" --impl rs:..\rust\target\release\taudem-fast.exe `
      --ranks 1,2,4,8 --repeat 5 --label CLB04 --cross-check
    ```
 
@@ -236,14 +238,14 @@ the GDAL that produced ReferenceResult. No cell value differs anywhere.
 | gridtypes/loganfelsd.sdat | FAIL (metadata) | GDAL 2.1's SAGA driver writes `NODATA_VALUE = -99999` in the .sgrd header but fills nodata cells with -3e38, so 27,364 nodata cells read back as valid. The reference header says -3e38. Valid cell values are exact. |
 | AreaD8_data/loganad8_5.tif (`-o LoganOutlet.json -lyrname LoganOutlet`) | ERROR | GDAL 2.1 names a GeoJSON layer `OGRGeoJSON`, so the layer name `LoganOutlet` is not found and AreaD8 aborts. Newer GDAL names the layer after the file. |
 
-What this means for taudem-rs: match ReferenceResult, which reflects modern GDAL
+What this means for taudem-fast: match ReferenceResult, which reflects modern GDAL
 behaviour. Pass CRS through unchanged, compound CRSs included. Use the GeoJSON
 layer name taken from the file name. Write a SAGA nodata value that matches the data.
 
-## taudem-rs parity status (stage one, 2026-11-25)
+## taudem-fast parity status (stage one, 2026-11-25)
 
-`parity.py run --impl rs:../rust/target/release/taudem-rs.exe`: every output that
-taudem-rs can produce is **EXACT** against ReferenceResult:
+`parity.py run --impl rs:../rust/target/release/taudem-fast.exe`: every output that
+taudem-fast can produce is **EXACT** against ReferenceResult:
 * Base: fel, 4way, depmask, depmask+4way, p/sd8 (filled and unfilled), ad8, ad8nf, int16 MED_01_01;
 * fts: fel, p, sd8, ad8;
 * Geographic: fel (including the CRS), p, sd8, ad8.
@@ -274,7 +276,7 @@ the median of 2 or 3 repeats. Wall time includes process and MPI launch.
 | synth_1e7 | rs | 1 | 1.39 | 1.56 | 0.76 | 3.70 | 3.02 | 274 MiB |
 | synth_1e7 | rs | 4 | 1.25 | 1.30 | 0.77 | 3.32 | 2.64 | 276 MiB |
 
-On synth_1e7, taudem-rs outputs (separate and fused) are EXACT against C++ for fel,
+On synth_1e7, taudem-fast outputs (separate and fused) are EXACT against C++ for fel,
 p, sd8 and ad8, so its flat resolution reproduces TauDEM's directions cell for cell.
 On logan, `--cross-check` gives EXACT for all four outputs at 1 and 4 threads, in
 both modes.

@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use taudem_rs::area_tiled::AreaOptions;
-use taudem_rs::areadinf_tiled::area_dinf_tiled;
-use taudem_rs::dinf_tiled::{dinf_flow_tiled, perimeter_bytes};
-use taudem_rs::pipeline_tiled::plan;
-use taudem_rs::tiling::{
+use taudem_fast::area_tiled::AreaOptions;
+use taudem_fast::areadinf_tiled::area_dinf_tiled;
+use taudem_fast::dinf_tiled::{dinf_flow_tiled, perimeter_bytes};
+use taudem_fast::pipeline_tiled::plan;
+use taudem_fast::tiling::{
     BorderTable, ExecutionOptions, StoreOptions, Tier, TileCache, TileSpec, TileStore, workers,
 };
-use taudem_rs::{ANGLE_NODATA, SCALAR_NODATA};
+use taudem_fast::{ANGLE_NODATA, SCALAR_NODATA};
 
 use crate::Timings;
 use crate::io::{Raster, Result, band_bytes, tile_writer};

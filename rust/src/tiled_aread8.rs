@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `aread8 --mode tiled`: AreaD8 from a GeoTIFF of D8 codes to a GeoTIFF of
-//! areas through [`taudem_rs::area_tiled`], within `--max-memory`.
+//! areas through [`taudem_fast::area_tiled`], within `--max-memory`.
 
 use std::time::{Duration, Instant};
 
-use taudem_rs::SCALAR_NODATA;
-use taudem_rs::area_tiled::{
+use taudem_fast::SCALAR_NODATA;
+use taudem_fast::area_tiled::{
     AreaOptions, AreaPlan, DirectionSource, TiledAreaOptions, TiledAreaStats,
     area_d8_tiled_outputs, plan,
 };
-use taudem_rs::tiling::{self, ExecutionOptions, HaloWindow, TileCache, TileId, WriterStats};
+use taudem_fast::tiling::{self, ExecutionOptions, HaloWindow, TileCache, TileId, WriterStats};
 
 use crate::io::{Raster, Result, TileReader, tile_writer};
 

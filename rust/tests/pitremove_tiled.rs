@@ -7,9 +7,9 @@ use support::fixtures::{Category, Fixture, Input, NODATA, THREADS, TILE_SIZES};
 use support::harness::{
     Layer, TiledStage, assert_suite, assert_tiled_matches_in_memory, reference, stage,
 };
-use taudem_rs::FEL_NODATA;
-use taudem_rs::pitremove_tiled::PitRemovePlan;
-use taudem_rs::tiling::ExecutionOptions;
+use taudem_fast::FEL_NODATA;
+use taudem_fast::pitremove_tiled::PitRemovePlan;
+use taudem_fast::tiling::ExecutionOptions;
 
 fn pitremove() -> impl TiledStage {
     stage(

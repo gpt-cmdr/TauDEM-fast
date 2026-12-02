@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Benchmark pitremove -> d8flowdir -> aread8 for C++ TauDEM and taudem-rs.
+"""Benchmark pitremove -> d8flowdir -> aread8 for C++ TauDEM and taudem-fast.
 
 Run:
   python bench.py run --dem synth_1e7.tif --impl cpp:"C:/Program Files/TauDEM/TauDEM5Exe" \
-      --impl rs:path/to/taudem-rs --ranks 1,4 --repeat 3
+      --impl rs:path/to/taudem-fast --ranks 1,4 --repeat 3
 Summarize one or more result files into markdown:
   python bench.py summarize <results>/bench-*.jsonl [--out summary.md]
 
 Modes (--modes, default "separate,fused"):
   separate  three tool invocations, each timed (all implementations)
-  fused     one 'taudem-rs pipeline' invocation (rs only; argv template in tools.json)
+  fused     one 'taudem-fast pipeline' invocation (rs only; argv template in tools.json)
 
 Per invocation we record wall time, peak memory over the process tree (Windows: peak
 working set of every worker process via psutil; Linux: VmHWM per process), TauDEM's own

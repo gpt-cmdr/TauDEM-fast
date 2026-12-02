@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use taudem_rs::profile;
+use taudem_fast::profile;
 
 #[test]
 fn spans_nest_and_render_as_json() {

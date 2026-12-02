@@ -33,7 +33,7 @@ Build the Rust CLI with `cargo build --release --locked` in `rust/`. Set `TAUDEM
 foreach ($n in 1,2,3,4,8) {
     uv run --no-project --with geopandas --with rasterio --with psutil python parity.py run `
         --impl 'cpp:C:/Program Files/TauDEM/TauDEM5Exe' `
-        --impl 'rs:../rust/target/release/taudem-rs.exe' `
+        --impl 'rs:../rust/target/release/taudem-fast.exe' `
         --cases StreamNet-Logan,StreamNet-EnoGeo,StreamNet-SpringCreek --np $n
     if ($LASTEXITCODE -ne 0) { break }
 }
@@ -41,7 +41,7 @@ foreach ($n in 1,2,3,4,8) {
 
 ## Integration and scope
 
-`taudem_rs::streamnet::streamnet` takes D8 and source grids plus sparse `StreamSample` values selected with `stream_cells`. It returns `StreamNetwork` with row-major `labels` and `order`, and `links` in feature order. `StreamLink::polyline()` yields outlet-first XY vertices and `StreamLink::metrics` exposes unrounded reach attributes. Each sample can carry an outlet ID for mandatory splits in the library.
+`taudem_fast::streamnet::streamnet` takes D8 and source grids plus sparse `StreamSample` values selected with `stream_cells`. It returns `StreamNetwork` with row-major `labels` and `order`, and `links` in feature order. `StreamLink::polyline()` yields outlet-first XY vertices and `StreamLink::metrics` exposes unrounded reach attributes. Each sample can carry an outlet ID for mandatory splits in the library.
 
 The CLI supports in-memory execution and `-sw`. `-o` and `-netlyr` return unsupported-option errors. Windows text and DBF output use the legacy 5.3.7 decimal tie behavior. Other platforms use ties-to-even text formatting and their native line endings. The comparison runs used Windows.
 

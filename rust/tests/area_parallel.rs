@@ -3,7 +3,7 @@
 // The reference loops mirror the original direction-indexed code.
 #![allow(clippy::needless_range_loop)]
 
-use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, Grid, area_d8, d8_flow, pit_remove_with_tiles};
+use taudem_fast::{DIRECTION_NODATA, FEL_NODATA, Grid, area_d8, d8_flow, pit_remove_with_tiles};
 
 const DX: [isize; 9] = [0, 1, 1, 0, -1, -1, -1, 0, 1];
 const DY: [isize; 9] = [0, 0, -1, -1, -1, 0, 1, 1, 1];

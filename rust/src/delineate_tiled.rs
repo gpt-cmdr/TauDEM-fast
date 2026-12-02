@@ -10,23 +10,23 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use taudem_rs::area_tiled::AreaOptions;
-use taudem_rs::cog::{self, CogProduct};
-use taudem_rs::d8_tiled::SteepSchedule;
-use taudem_rs::dinf_tiled;
-use taudem_rs::pipeline_tiled::{
+use taudem_fast::area_tiled::AreaOptions;
+use taudem_fast::cog::{self, CogProduct};
+use taudem_fast::d8_tiled::SteepSchedule;
+use taudem_fast::dinf_tiled;
+use taudem_fast::pipeline_tiled::{
     PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, pipeline_tiled_in_with_codes,
     plan,
 };
-use taudem_rs::polygonize;
-use taudem_rs::streamnet::{SparseSample, WATERSHED_NODATA, sparse_streamnet};
-use taudem_rs::streamnet_tiled::Watersheds;
-use taudem_rs::threshold::{STREAM_NODATA, threshold};
-use taudem_rs::tiling::{
+use taudem_fast::polygonize;
+use taudem_fast::streamnet::{SparseSample, WATERSHED_NODATA, sparse_streamnet};
+use taudem_fast::streamnet_tiled::Watersheds;
+use taudem_fast::threshold::{STREAM_NODATA, threshold};
+use taudem_fast::tiling::{
     self, AsyncTileWriter, ExecutionOptions, HaloWindow, Rect, StoreOptions, Tier, TileCache,
     TileId, TileSpec, workers,
 };
-use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA, profile};
+use taudem_fast::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA, profile};
 use terrio::{RasterDataset, RasterElement};
 
 use crate::delineate::{Context, write_streams, write_vectors};
