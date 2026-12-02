@@ -112,6 +112,7 @@ fn fused(
         Ok(())
     };
     let sinks = PipelineSinks {
+        ad8_nc: None,
         fel: outputs.then_some(&fel_sink as _),
         sd8: outputs.then_some(&sd8_sink as _),
         p: outputs.then_some(&p_sink as _),

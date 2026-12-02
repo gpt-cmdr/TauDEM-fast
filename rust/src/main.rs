@@ -2,6 +2,7 @@
 
 mod d8flowdir_tiled;
 mod io;
+mod threshold_tiled;
 mod tiled_aread8;
 mod tiled_pipeline;
 
@@ -16,8 +17,11 @@ use io::{Product, Raster, Result, write};
 use taudem_rs::area_tiled::{AreaOptions, Arithmetic};
 use taudem_rs::pitremove_tiled::PitRemovePlan;
 use taudem_rs::profile::{self, CountingAlloc};
+use taudem_rs::threshold::{STREAM_NODATA, threshold};
 use taudem_rs::tiling::{ExecutionMode, ExecutionOptions, TileSpec, auto_tile_size};
-use taudem_rs::{FEL_NODATA, SCALAR_NODATA, Surface, area_d8, d8_steep, pit_remove};
+use taudem_rs::{
+    FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8, area_d8_dual, d8_steep, pit_remove,
+};
 use terrio::open_raster_lazy;
 
 #[global_allocator]
@@ -26,14 +30,19 @@ static ALLOC: CountingAlloc = CountingAlloc;
 const HELP: &str = "\
 taudem-rs pitremove  -z DEM -fel FILLED [-4] [-depmask MASK]
 taudem-rs d8flowdir  -fel FILLED -p DIRECTIONS -sd8 SLOPE
-taudem-rs aread8     -p DIRECTIONS -ad8 AREA [-nc] [--exact-area]
+taudem-rs aread8     -p DIRECTIONS -ad8 AREA [-nc | --ad8-nc UNCHECKED] [--exact-area]
+taudem-rs threshold  -ssa AREA -src STREAMS [-thresh VALUE] [-mask MASK]
 taudem-rs pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 AREA]
-                         [-4] [-depmask MASK] [-nc]
+                         [-4] [-depmask MASK] [-nc | --ad8-nc UNCHECKED]
+                         [-src STREAMS [-thresh VALUE]]
 Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
 
 All inputs and outputs are GeoTIFFs. Pipeline computes area even without
-output paths. -nc disables downstream edge-contamination checks.
+output paths. -nc disables edge-contamination checks. --ad8-nc writes
+unchecked area alongside the default checked -ad8 using one accumulation.
+Pipeline thresholds its primary area (checked unless -nc). Cutoff defaults
+to 100. Threshold -mask includes cells where the raw mask sample is >= 0.
 --profile-json writes phase timings, counters and memory use as JSON.
 --mode tiled runs out of core within --max-memory; auto (the default) runs
 tiled when the in-memory estimate exceeds the budget or the raster exceeds
@@ -74,10 +83,14 @@ fn run(args: Vec<String>) -> Result<()> {
     let (required, optional): (&[&str], &[&str]) = match command {
         "pitremove" => (&["-z", "-fel"], &["-4", "-depmask"]),
         "d8flowdir" => (&["-fel", "-p", "-sd8"], &[]),
-        "aread8" => (&["-p", "-ad8"], &["-nc", "--exact-area"]),
+        "aread8" => (&["-p", "-ad8"], &["-nc", "--ad8-nc", "--exact-area"]),
+        "threshold" => (&["-ssa", "-src"], &["-thresh", "-mask"]),
         "pipeline" => (
             &["-z"],
-            &["-fel", "-p", "-sd8", "-ad8", "-4", "-depmask", "-nc"],
+            &[
+                "-fel", "-p", "-sd8", "-ad8", "-4", "-depmask", "-nc", "--ad8-nc", "-src",
+                "-thresh",
+            ],
         ),
         _ => return Err(format!("unknown subcommand {command}\n{HELP}").into()),
     };
@@ -102,13 +115,14 @@ fn run(args: Vec<String>) -> Result<()> {
             ""
         } else {
             args.next()
-                .filter(|path| !path.starts_with('-'))
+                .filter(|path| flag == "-thresh" || !path.starts_with('-'))
                 .ok_or_else(|| {
-                    let what = if matches!(flag, "--mode" | "--max-memory" | "--tile-size") {
-                        "value"
-                    } else {
-                        "path"
-                    };
+                    let what =
+                        if matches!(flag, "--mode" | "--max-memory" | "--tile-size" | "-thresh") {
+                            "value"
+                        } else {
+                            "path"
+                        };
                     format!("{flag} requires a {what}")
                 })?
         };
@@ -121,6 +135,29 @@ fn run(args: Vec<String>) -> Result<()> {
             return Err(format!("{command} requires {flag}\n{HELP}").into());
         }
     }
+    let nc_path = options.get("--ad8-nc").copied();
+    if nc_path.is_some() && options.contains_key("-nc") {
+        return Err(
+            "--ad8-nc writes an unchecked output alongside the checked product; omit -nc".into(),
+        );
+    }
+    if nc_path.is_some() && nc_path == options.get("-ad8").copied() {
+        return Err("-ad8 and --ad8-nc require distinct output paths".into());
+    }
+    if command == "pipeline" && options.contains_key("-thresh") && !options.contains_key("-src") {
+        return Err("pipeline -thresh requires -src".into());
+    }
+    // Thresholdmn.cpp reads the cutoff with sscanf("%f"), and Threshold.cpp
+    // compares that float directly with each float32 SSA sample.
+    let cutoff = options
+        .get("-thresh")
+        .map(|value| {
+            value
+                .parse::<f32>()
+                .map_err(|_| format!("invalid -thresh value {value:?}"))
+        })
+        .transpose()?
+        .unwrap_or(100.0);
     let execution = ExecutionOptions::from_flags(|flag| options.get(flag).copied())?;
     let exact_area = options.contains_key("--exact-area");
     let tiled = wants_tiled(command, &options, &execution)?;
@@ -132,7 +169,7 @@ fn run(args: Vec<String>) -> Result<()> {
     let check_contamination = !options.contains_key("-nc");
     let output = |timing: &mut Timings, raster: &Raster, flag: &str, product: Product<'_>| {
         if let Some(path) = options.get(flag) {
-            let _span = profile::span(format!("write.{}", &flag[1..]));
+            let _span = profile::span(format!("write.{}", flag.trim_start_matches('-')));
             let start = Instant::now();
             write(path, &raster.header, product)
                 .map_err(|error| format!("writing {path}: {error}"))?;
@@ -141,8 +178,112 @@ fn run(args: Vec<String>) -> Result<()> {
         Ok::<(), Box<dyn std::error::Error>>(())
     };
 
-    if tiled && command == "pipeline" {
-        let run = tiled_pipeline::run(&options, &execution, check_contamination)?;
+    let write_area = |timings: &mut Timings, raster: &Raster, grid: Grid, direction: &[u8]| {
+        let start = Instant::now();
+        let span = profile::span("aread8");
+        let wants_primary = options.contains_key("-ad8") || options.contains_key("-src");
+        let area = if nc_path.is_some() && wants_primary {
+            let both = area_d8_dual(grid, direction);
+            drop(span);
+            timings.stage("AreaD8", start);
+            output(
+                timings,
+                raster,
+                "--ad8-nc",
+                Product::Float(&both.unchecked, SCALAR_NODATA),
+            )?;
+            let start = Instant::now();
+            let span = profile::span("area.mask_checked");
+            let checked = both.into_checked();
+            drop(span);
+            timings.add("AreaD8 masking", start.elapsed());
+            checked
+        } else {
+            let area = area_d8(grid, direction, check_contamination && nc_path.is_none());
+            drop(span);
+            timings.stage("AreaD8", start);
+            output(
+                timings,
+                raster,
+                "--ad8-nc",
+                Product::Float(&area, SCALAR_NODATA),
+            )?;
+            area
+        };
+        output(
+            timings,
+            raster,
+            "-ad8",
+            Product::Float(&area, SCALAR_NODATA),
+        )?;
+        output(
+            timings,
+            raster,
+            "-src",
+            Product::ShortRows(
+                &|row, out| {
+                    let start = row * grid.width();
+                    threshold(
+                        &area[start..start + out.len()],
+                        SCALAR_NODATA,
+                        cutoff,
+                        None,
+                        out,
+                    );
+                },
+                STREAM_NODATA,
+            ),
+        )?;
+        // A compute-only pipeline still consumes its final product.
+        std::hint::black_box(area);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    if command == "threshold" {
+        let reading = profile::span("read");
+        let mut raster = Raster::open(options["-ssa"])?;
+        let (width, height) = raster.dimensions();
+        cells = width as u64 * height as u64;
+        let mut mask = options
+            .get("-mask")
+            .map(|path| Raster::open(path))
+            .transpose()?;
+        if let Some(mask) = &mask {
+            raster.check_threshold_mask(mask)?;
+        }
+        if tiled {
+            drop(reading);
+            timings.read = total.elapsed();
+            let run = threshold_tiled::run(&mut raster, mask, options["-src"], cutoff, &execution)?;
+            timings.read += run.read;
+            timings.add("Threshold", run.compute);
+            timings.write = run.write;
+        } else {
+            let areas = raster.elevations()?;
+            let mask = mask.as_mut().map(Raster::elevations).transpose()?;
+            drop(reading);
+            timings.read = total.elapsed();
+            let nodata = raster.nodata();
+            output(
+                &mut timings,
+                &raster,
+                "-src",
+                Product::ShortRows(
+                    &|row, out| {
+                        let range = row * width..row * width + out.len();
+                        threshold(
+                            &areas[range.clone()],
+                            nodata,
+                            cutoff,
+                            mask.as_ref().map(|m| &m[range]),
+                            out,
+                        );
+                    },
+                    STREAM_NODATA,
+                ),
+            )?;
+        }
+    } else if tiled && command == "pipeline" {
+        let run = tiled_pipeline::run(&options, &execution, check_contamination, cutoff)?;
         cells = run.cells;
         timings.read = run.open + run.read;
         timings.write = run.write;
@@ -159,7 +300,7 @@ fn run(args: Vec<String>) -> Result<()> {
         if exact_area {
             area = area.with_arithmetic(Arithmetic::Exact);
         }
-        let outcome = tiled_aread8::run(options["-p"], options["-ad8"], area, &execution)?;
+        let outcome = tiled_aread8::run(options["-p"], options["-ad8"], nc_path, area, &execution)?;
         cells = outcome.cells;
         timings.read = outcome.open;
         timings.add("AreaD8", outcome.compute);
@@ -181,17 +322,7 @@ fn run(args: Vec<String>) -> Result<()> {
         let direction = raster.directions()?;
         drop(reading);
         timings.read = total.elapsed();
-        let start = Instant::now();
-        let span = profile::span("aread8");
-        let area = area_d8(grid, &direction, check_contamination);
-        drop(span);
-        timings.stage("AreaD8", start);
-        output(
-            &mut timings,
-            &raster,
-            "-ad8",
-            Product::Float(&area, SCALAR_NODATA),
-        )?;
+        write_area(&mut timings, &raster, grid, &direction)?;
     } else {
         let fill = command != "d8flowdir";
         let reading = profile::span("read");
@@ -267,19 +398,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 timings.add("D8FlowDir", compute);
                 output(&mut timings, &raster, "-p", Product::Direction(&direction))?;
                 if command == "pipeline" {
-                    let start = Instant::now();
-                    let span = profile::span("aread8");
-                    let area = area_d8(grid, &direction, check_contamination);
-                    drop(span);
-                    timings.stage("AreaD8", start);
-                    output(
-                        &mut timings,
-                        &raster,
-                        "-ad8",
-                        Product::Float(&area, SCALAR_NODATA),
-                    )?;
-                    // Ensure a compute-only pipeline still consumes its final product.
-                    std::hint::black_box(area);
+                    write_area(&mut timings, &raster, grid, &direction)?;
                 }
             }
         }
@@ -334,6 +453,13 @@ fn in_memory_bytes(command: &str, cells: u64, has_mask: bool) -> u64 {
     let per_cell = match command {
         "pitremove" => 6.5 + if has_mask { 1.0 } else { 0.0 },
         "aread8" => 7.5,
+        "threshold" => {
+            if has_mask {
+                10.0
+            } else {
+                6.0
+            }
+        }
         _ => 10.0,
     };
     IN_MEMORY_BASELINE + (cells as f64 * per_cell) as u64
@@ -359,12 +485,17 @@ fn wants_tiled(
             let input = options[match command {
                 "d8flowdir" => "-fel",
                 "aread8" => "-p",
+                "threshold" => "-ssa",
                 _ => "-z",
             }];
             let raster =
                 open_raster_lazy(input).map_err(|error| format!("opening {input}: {error}"))?;
             let cells = raster.width() as u64 * raster.height() as u64;
-            let estimate = in_memory_bytes(command, cells, options.contains_key("-depmask"));
+            let estimate = in_memory_bytes(
+                command,
+                cells,
+                options.contains_key("-depmask") || options.contains_key("-mask"),
+            );
             let tiled = cells > u64::from(u32::MAX) || estimate > execution.memory_budget();
             println!(
                 "Mode: {} (in-memory estimate {:.0} MiB, budget {:.0} MiB)",
@@ -533,6 +664,9 @@ fn report_tiled(outcome: &tiled_aread8::Outcome, execution: &ExecutionOptions) {
     }
     stats.record_profile();
     outcome.writer.record_profile("ad8");
+    if let Some(writer) = &outcome.unchecked_writer {
+        writer.record_profile("ad8_nc");
+    }
     profile::count("aread8.plan.budget_bytes", plan.budget);
     profile::count("aread8.plan.worker_bytes", plan.worker_bytes);
     profile::count("aread8.plan.cache_bytes", plan.cache_bytes);

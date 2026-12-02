@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use taudem_rs::SCALAR_NODATA;
 use taudem_rs::area_tiled::{
-    AreaOptions, AreaPlan, DirectionSource, TiledAreaOptions, TiledAreaStats, area_d8_tiled, plan,
+    AreaOptions, AreaPlan, DirectionSource, TiledAreaOptions, TiledAreaStats,
+    area_d8_tiled_outputs, plan,
 };
 use taudem_rs::tiling::{self, ExecutionOptions, HaloWindow, TileCache, TileId, WriterStats};
 
@@ -20,6 +21,7 @@ pub struct Outcome {
     pub plan: AreaPlan,
     pub stats: TiledAreaStats,
     pub writer: WriterStats,
+    pub unchecked_writer: Option<WriterStats>,
 }
 
 /// D8 codes read tile by tile from a GeoTIFF, converted as
@@ -40,6 +42,7 @@ impl DirectionSource for GeoTiffDirections<'_> {
 pub fn run(
     p_path: &str,
     ad8_path: &str,
+    nc_path: Option<&str>,
     area: AreaOptions,
     execution: &ExecutionOptions,
 ) -> Result<Outcome> {
@@ -49,6 +52,7 @@ pub fn run(
     let threads = tiling::workers::threads();
     // Caller-buffer reads of non-byte codes convert from a native window
     // (2 bytes per cell for TauDEM's Int16 directions).
+    let area = area.with_dual_output(nc_path.is_some());
     let plan = plan(
         width,
         height,
@@ -58,21 +62,28 @@ pub fn run(
         &area,
         2,
     )?;
-    let writer = tile_writer::<f32>(
-        ad8_path,
-        &raster.header,
-        &plan.spec,
-        f64::from(SCALAR_NODATA),
-        2 * threads,
-    )
-    .map_err(|error| format!("writing {ad8_path}: {error}"))?;
+    let create = |path| {
+        tile_writer::<f32>(
+            path,
+            &raster.header,
+            &plan.spec,
+            f64::from(SCALAR_NODATA),
+            2 * threads,
+        )
+        .map_err(|error| format!("writing {path}: {error}"))
+    };
+    let writer = create(ad8_path)?;
+    let unchecked_writer = nc_path.map(create).transpose()?;
     let cache = TileCache::new(execution.cache_config(plan.cache_bytes));
     let source = GeoTiffDirections(raster.tile_reader()?);
     let open = start.elapsed();
 
     let start = Instant::now();
     let sink = writer.sink();
-    let stats = area_d8_tiled(
+    let unchecked_sink = unchecked_writer.as_ref().map(|writer| writer.sink());
+    let emit_unchecked =
+        |_, rect, data: &[f32]| unchecked_sink.as_ref().unwrap().submit_region(rect, data);
+    let stats = area_d8_tiled_outputs(
         &plan.spec,
         &source,
         &TiledAreaOptions {
@@ -81,14 +92,22 @@ pub fn run(
             cache: Some(cache),
         },
         &|_, rect, data| sink.submit_region(rect, data),
+        unchecked_sink.as_ref().map(|_| &emit_unchecked as _),
     )
     .map_err(|error| format!("aread8: {error}"))?;
-    drop(sink);
+    drop((sink, unchecked_sink));
     let compute = start.elapsed();
     let start = Instant::now();
     let writer = writer
         .finish()
         .map_err(|error| format!("writing {ad8_path}: {error}"))?;
+    let unchecked_writer = unchecked_writer
+        .map(|writer| {
+            writer
+                .finish()
+                .map_err(|error| format!("writing {}: {error}", nc_path.unwrap()))
+        })
+        .transpose()?;
     Ok(Outcome {
         cells: width as u64 * height as u64,
         open,
@@ -97,5 +116,6 @@ pub fn run(
         plan,
         stats,
         writer,
+        unchecked_writer,
     })
 }

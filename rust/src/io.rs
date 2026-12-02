@@ -75,8 +75,13 @@ impl Raster {
         if !self.input.crs().is_geographic() {
             return Ok(vec![(dx, dy)]);
         }
-        // TauDEM uses the WGS84 ellipsoid and computes distances at a
-        // float32 latitude per row (tiffIO::geotoLength).
+        Ok((0..self.input.height())
+            .map(|row| self.geographic_spacing(dx, dy, top, row))
+            .collect())
+    }
+
+    fn geographic_spacing(&self, dx: f64, dy: f64, top: f64, row: usize) -> (f64, f64) {
+        // TauDEM uses the WGS84 ellipsoid and a float32 latitude per row.
         const A: f64 = 6_378_137.0;
         const B: f64 = 6_356_752.314;
         #[allow(clippy::approx_constant)]
@@ -84,18 +89,40 @@ impl Raster {
         let bottom = top - self.input.height() as f64 * dy - dy / 2.0;
         let dx = dx * PI / 180.0;
         let dlat = dy * PI / 180.0;
-        let mut spacing = Vec::with_capacity(self.input.height());
-        for row in 0..self.input.height() {
-            let latitude = (bottom + (self.input.height() - row - 1) as f64 * dy) as f32;
-            let latitude = f64::from(latitude) * PI / 180.0;
-            let beta = (B / A * latitude.tan()).atan();
-            let cos = beta.cos();
-            let ratio = cos / latitude.cos();
-            let dbeta = dlat * (B / A) * ratio * ratio;
-            let dy = (((A * beta.sin()).powi(2) + (B * cos).powi(2)) * dbeta.powi(2)).sqrt();
-            spacing.push((A * cos * dx, dy));
+        let latitude = (bottom + (self.input.height() - row - 1) as f64 * dy) as f32;
+        let latitude = f64::from(latitude) * PI / 180.0;
+        let beta = (B / A * latitude.tan()).atan();
+        let cos = beta.cos();
+        let ratio = cos / latitude.cos();
+        let dbeta = dlat * (B / A) * ratio * ratio;
+        let dy = (((A * beta.sin()).powi(2) + (B * cos).powi(2)) * dbeta.powi(2)).sqrt();
+        (A * cos * dx, dy)
+    }
+
+    pub fn check_threshold_mask(&self, mask: &Self) -> Result<()> {
+        // TauDEM compares dimensions and mid-row cell sizes. It indexes
+        // the mask by row and column even if its origin or CRS differs.
+        let spacing = |raster: &Self| {
+            let [_, dx, _, top, _, dy] = raster.input.geo_transform();
+            let (dx, dy) = (dx.abs(), dy.abs());
+            if raster.input.crs().is_geographic() {
+                let (x, y) = raster.geographic_spacing(dx, dy, top, raster.input.height() / 2);
+                (x.abs(), y.abs())
+            } else {
+                (dx, dy)
+            }
+        };
+        let (dx, dy) = spacing(self);
+        let (mx, my) = spacing(mask);
+        if self.dimensions() != mask.dimensions()
+            || (dx - mx).abs() > 1.0e-4
+            || (dy - my).abs() > 1.0e-4
+        {
+            return Err(
+                "threshold mask must match the SSA raster's dimensions and cell sizes".into(),
+            );
         }
-        Ok(spacing)
+        Ok(())
     }
 
     pub fn check_mask(&self, mask: &Self) -> Result<()> {
@@ -207,6 +234,7 @@ pub enum Product<'a> {
     /// Float rows produced on demand: `fill(first_row, rows)` writes whole rows.
     FloatRows(&'a (dyn Fn(usize, &mut [f32]) + Sync), f32),
     Direction(&'a [u8]),
+    ShortRows(&'a (dyn Fn(usize, &mut [i16]) + Sync), i16),
 }
 
 pub fn write(path: &str, header: &RasterDataset, product: Product<'_>) -> Result<()> {
@@ -216,6 +244,7 @@ pub fn write(path: &str, header: &RasterDataset, product: Product<'_>) -> Result
     let (data_type, nodata, predictor) = match product {
         Product::Float(_, nd) | Product::FloatRows(_, nd) => (DataType::F32, f64::from(nd), "3"),
         Product::Direction(_) => (DataType::I16, f64::from(P_NODATA), "2"),
+        Product::ShortRows(_, nd) => (DataType::I16, f64::from(nd), "2"),
     };
     let header = output_header(header, data_type, nodata);
     let width = header.raster.cols;
@@ -236,19 +265,8 @@ pub fn write(path: &str, header: &RasterDataset, product: Product<'_>) -> Result
                 writer.write_rows_slice(stripe, stripe.len() / width, None)?;
             }
         }
-        Product::FloatRows(fill, _) => {
-            let mut stripe = vec![0.0f32; width * rows.min(TILE)];
-            let mut producing = std::time::Duration::ZERO;
-            for first in (0..rows).step_by(TILE) {
-                let count = (rows - first).min(TILE);
-                let stripe = &mut stripe[..count * width];
-                let start = std::time::Instant::now();
-                fill(first, stripe);
-                producing += start.elapsed();
-                writer.write_rows_slice(stripe, count, None)?;
-            }
-            taudem_rs::profile::count("write.rows_produce_us", producing.as_micros() as u64);
-        }
+        Product::FloatRows(fill, _) => write_rows(&mut writer, width, rows, fill)?,
+        Product::ShortRows(fill, _) => write_rows(&mut writer, width, rows, fill)?,
         Product::Direction(values) => {
             // The kernels store byte directions. Convert to TauDEM's Int16
             // file representation one block row at a time.
@@ -271,6 +289,26 @@ pub fn write(path: &str, header: &RasterDataset, product: Product<'_>) -> Result
         }
     }
     writer.finish()?;
+    Ok(())
+}
+
+fn write_rows<T: RasterElement + Default>(
+    writer: &mut GeoTiffWriter,
+    width: usize,
+    rows: usize,
+    fill: &dyn Fn(usize, &mut [T]),
+) -> Result<()> {
+    let mut stripe = vec![T::default(); width * rows.min(TILE)];
+    let mut producing = std::time::Duration::ZERO;
+    for first in (0..rows).step_by(TILE) {
+        let count = (rows - first).min(TILE);
+        let stripe = &mut stripe[..count * width];
+        let start = std::time::Instant::now();
+        fill(first, stripe);
+        producing += start.elapsed();
+        writer.write_rows_slice(stripe, count, None)?;
+    }
+    taudem_rs::profile::count("write.rows_produce_us", producing.as_micros() as u64);
     Ok(())
 }
 

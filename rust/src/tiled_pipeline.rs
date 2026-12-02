@@ -14,6 +14,7 @@ use taudem_rs::pipeline_tiled::{
     PipelineOptions, PipelineOutcome, PipelinePlan, PipelineSinks, PipelineStats, pipeline_tiled,
     plan,
 };
+use taudem_rs::threshold::{STREAM_NODATA, threshold};
 use taudem_rs::tiling::{AsyncTileWriter, ExecutionOptions, HaloWindow, TileId, workers};
 use taudem_rs::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA, profile};
 use terrio::{RasterDataset, RasterElement};
@@ -21,7 +22,7 @@ use terrio::{RasterDataset, RasterElement};
 use crate::io::{P_NODATA, Raster, Result, band_bytes, tile_writer};
 
 /// The output flags, in the order outputs are reported.
-const OUTPUTS: [&str; 4] = ["-fel", "-sd8", "-p", "-ad8"];
+const OUTPUTS: [&str; 6] = ["-fel", "-sd8", "-p", "-ad8", "--ad8-nc", "-src"];
 
 pub struct Run {
     pub cells: u64,
@@ -74,6 +75,7 @@ pub fn run(
     flags: &HashMap<&str, &str>,
     execution: &ExecutionOptions,
     check_contamination: bool,
+    cutoff: f32,
 ) -> Result<Run> {
     let start = Instant::now();
     let mut raster = Raster::open(flags["-z"])?;
@@ -145,10 +147,14 @@ pub fn run(
         let sd8 = writer::<f32>(flags, "-sd8", &header, &plan, f64::from(SCALAR_NODATA))?;
         let p = writer::<i16>(flags, "-p", &header, &plan, f64::from(P_NODATA))?;
         let ad8 = writer::<f32>(flags, "-ad8", &header, &plan, f64::from(SCALAR_NODATA))?;
+        let ad8_nc = writer::<f32>(flags, "--ad8-nc", &header, &plan, f64::from(SCALAR_NODATA))?;
+        let src = writer::<i16>(flags, "-src", &header, &plan, f64::from(STREAM_NODATA))?;
         let fel_sink = fel.as_ref().map(|o| o.writer.sink());
         let sd8_sink = sd8.as_ref().map(|o| o.writer.sink());
         let p_sink = p.as_ref().map(|o| o.writer.sink());
         let ad8_sink = ad8.as_ref().map(|o| o.writer.sink());
+        let nc_sink = ad8_nc.as_ref().map(|o| o.writer.sink());
+        let src_sink = src.as_ref().map(|o| o.writer.sink());
         let fel_out = |id: TileId, data: &[f32]| {
             fel_sink
                 .as_ref()
@@ -182,13 +188,32 @@ pub fn run(
             codes.lock().unwrap_or_else(|p| p.into_inner()).push(buffer);
             result
         };
-        let ad8_out =
-            |_: TileId, rect, data: &[f32]| ad8_sink.as_ref().unwrap().submit_region(rect, data);
+        let ad8_out = |_: TileId, rect, data: &[f32]| {
+            if let Some(sink) = &ad8_sink {
+                sink.submit_region(rect, data)?;
+            }
+            if let Some(sink) = &src_sink {
+                let mut buffer = codes
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .pop()
+                    .unwrap_or_default();
+                buffer.resize(data.len(), 0);
+                threshold(data, SCALAR_NODATA, cutoff, None, &mut buffer);
+                let result = sink.submit_region(rect, &buffer);
+                codes.lock().unwrap_or_else(|p| p.into_inner()).push(buffer);
+                result?;
+            }
+            Ok(())
+        };
+        let ad8_nc_out =
+            |_: TileId, rect, data: &[f32]| nc_sink.as_ref().unwrap().submit_region(rect, data);
         let sinks = PipelineSinks {
             fel: fel.is_some().then_some(&fel_out as _),
             sd8: sd8.is_some().then_some(&sd8_out as _),
             p: p.is_some().then_some(&p_out as _),
-            ad8: ad8.is_some().then_some(&ad8_out as _),
+            ad8: (ad8.is_some() || src.is_some()).then_some(&ad8_out as _),
+            ad8_nc: ad8_nc.is_some().then_some(&ad8_nc_out as _),
         };
         let outcome = pipeline_tiled(
             &plan,
@@ -198,7 +223,7 @@ pub fn run(
             &read,
             &sinks,
         )?;
-        drop((fel_sink, sd8_sink, p_sink, ad8_sink));
+        drop((fel_sink, sd8_sink, p_sink, ad8_sink, nc_sink, src_sink));
         match outcome {
             PipelineOutcome::Done(stats) => {
                 let finishing = Instant::now();
@@ -206,11 +231,13 @@ pub fn run(
                 finish(sd8, "sd8")?;
                 finish(p, "p")?;
                 finish(ad8, "ad8")?;
+                finish(ad8_nc, "ad8_nc")?;
+                finish(src, "src")?;
                 break (stats, finishing.elapsed());
             }
             PipelineOutcome::CrossingDetected => {
                 // Abandon every output and apply the crossing rule exactly.
-                drop((fel, sd8, p, ad8));
+                drop((fel, sd8, p, ad8, ad8_nc, src));
                 profile::count("pipeline.wavefront_restarts", 1);
                 println!("Pipeline: crossing candidate found; rerunning in wavefront order");
                 options.schedule = SteepSchedule::Wavefront;

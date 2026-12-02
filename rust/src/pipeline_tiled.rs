@@ -271,6 +271,7 @@ pub struct PipelineSinks<'a> {
     /// Final directions, row-major cores, 255 for nodata.
     pub p: Option<&'a TileOutput<'a, u8>>,
     pub ad8: Option<&'a AreaSink<'a>>,
+    pub ad8_nc: Option<&'a AreaSink<'a>>,
 }
 
 /// One pass of a fused run: its wall time and what went through the cache.
@@ -510,7 +511,11 @@ pub fn pipeline_tiled(
 
     // Pass D: AreaD8 Pass 1 and the perimeter solve.
     let count = spec.tile_count();
-    let tiles = AreaTiles::new(spec, options.area)?;
+    let mut area = options.area;
+    if sinks.ad8_nc.is_some() && sinks.ad8.is_none() {
+        area.check_contamination = false;
+    }
+    let tiles = AreaTiles::new(spec, area.with_dual_output(sinks.ad8_nc.is_some()))?;
     let stored = StoredDirections::new(&codes, &code_borders, false);
     let mut buffers: Vec<(Vec<u8>, AreaScratch)> = (0..workers.min(count))
         .map(|_| (Vec::new(), AreaScratch::new()))
@@ -532,14 +537,7 @@ pub fn pipeline_tiled(
             let id = spec.id_at(count - 1 - index);
             let halo = spec.halo_window(id);
             last.read_halo(id, &halo, dir)?;
-            let (area, cells) = solved_area.pass2(id, dir, scratch)?;
-            match sinks.ad8 {
-                Some(sink) => sink(id, halo.core, area)?,
-                None => {
-                    std::hint::black_box(area);
-                }
-            }
-            Ok(cells)
+            solved_area.emit(id, dir, scratch, sinks.ad8, sinks.ad8_nc)
         })
     })?;
     let stats = PipelineStats {

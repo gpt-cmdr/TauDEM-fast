@@ -7,9 +7,11 @@ limit the number of compute and GeoTIFF worker threads.
 ```text
 taudem-rs pitremove -z dem.tif -fel fel.tif [-4] [-depmask mask.tif]
 taudem-rs d8flowdir -fel fel.tif -p p.tif -sd8 sd8.tif
-taudem-rs aread8 -p p.tif -ad8 ad8.tif [-nc] [--exact-area]
+taudem-rs aread8 -p p.tif -ad8 ad8.tif [-nc | --ad8-nc ad8nc.tif] [--exact-area]
+taudem-rs threshold -ssa area.tif -src src.tif [-thresh 100] [-mask mask.tif]
 taudem-rs pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8.tif]
-                   [-4] [-depmask mask.tif] [-nc]
+                   [-4] [-depmask mask.tif] [-nc | --ad8-nc ad8nc.tif]
+                   [-src src.tif [-thresh 100]]
 ```
 
 Every subcommand also accepts `--profile-json PATH`. The JSON file has the
@@ -23,11 +25,19 @@ The pipeline passes arrays between stages and writes only the requested
 products. With no output paths it still computes contributing area and prints
 timings. Use `-4` or `-4way` for cardinal-only PitRemove connectivity. A depression mask
 value of 1 fixes the DEM elevation at that cell. By default AreaD8 propagates
-edge contamination to downstream cells. Use `-nc` to disable that check.
+edge contamination to downstream cells. Use `-nc` to disable that check, or
+`--ad8-nc` to write unchecked area alongside checked `-ad8` from the same
+accumulation. In `pipeline`, `-src` thresholds the primary area (checked by
+default, unchecked with `-nc`) directly, even when `-ad8` is omitted.
+
+Threshold sets stream cells to 1 where the Float32 area meets `-thresh`
+and, if supplied, the raw `-mask` sample is at least zero. Other valid
+cells are 0. SSA nodata propagates to the stream raster. The cutoff
+defaults to 100 and is parsed in Float32 as in TauDEM.
 
 All inputs and outputs are GeoTIFF. The first band is used. Output nodata
-values are `-3e38` for Float32 fel, `-32768` for Int16 p, and `-1` for Float32
-sd8 and ad8. D8 direction is 1 east, increasing counterclockwise.
+values are `-3e38` for Float32 fel, `-32768` for Int16 p and src, and `-1`
+for Float32 sd8 and ad8. D8 direction is 1 east, increasing counterclockwise.
 Slope is measured on the original filled surface before flat routing.
 Output uses tiled Deflate with automatic BigTIFF selection. Float32 DEMs use
 Terrio's caller-buffer read when the source and codec support it. For a strip
@@ -47,14 +57,15 @@ passes the in-memory limit of 4,294,967,295 cells, and prints its choice.
 The estimate is 48 MiB plus a measured peak per cell: PitRemove 6.5 bytes
 (7.5 with `-depmask`), D8FlowDir 10, AreaD8 7.5 and the pipeline 10
 (measured on Muncie, Spring Creek, the RAS 7.0 mosaic and ELC; see
-`docs/rust-port/STREAMING.md` section 6.2). An explicit tile side can be
+`docs/rust-port/STREAMING.md` section 6.2). Threshold reserves 6 bytes
+per cell or 10 with a mask. An explicit tile side can be
 16 through 4096 if the working buffers and perimeters fit the budget.
 
 The tiled pipeline is fused (`taudem_rs::pipeline_tiled`): the DEM is read
 once, PitRemove hands each filled tile with its exact one-cell halo
 straight to D8FlowDir, D8FlowDir's final directions go to AreaD8 through
-the tile cache, and fel, sd8, p and ad8 are written by background tile
-writers only when requested. All stages share one tile grid, one tile
+the tile cache, and requested outputs are written by background tile
+writers. The final area tile can feed both area outputs and Threshold. All stages share one tile grid, one tile
 cache and one budget. The planner divides `--max-memory` between the
 workers' buffers, the tile perimeters and graphs, the writers, a process
 reserve and the cache (at most half the budget), and halves the tile side

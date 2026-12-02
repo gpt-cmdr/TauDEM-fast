@@ -13,12 +13,12 @@ use support::fixtures::{Category, Fixture, Input, NODATA, THREADS, TILE_SIZES, l
 use support::harness::{Layer, assert_suite, compare, reference, stage};
 use taudem_rs::area_tiled::{
     AreaOptions, AreaScratch, AreaTiles, Arithmetic, GridDirections, StoredDirections,
-    TiledAreaOptions, TiledAreaStats, area_d8_tiled,
+    TiledAreaOptions, TiledAreaStats, area_d8_tiled, area_d8_tiled_outputs,
 };
 use taudem_rs::tiling::{
     BorderTable, CacheConfig, Rect, StoreOptions, Tier, TileCache, TileId, TileSpec,
 };
-use taudem_rs::{DIRECTION_NODATA, SCALAR_NODATA, area_d8};
+use taudem_rs::{DIRECTION_NODATA, SCALAR_NODATA, area_d8, area_d8_dual};
 
 /// Runs tiled AreaD8 on a fixture's codes and gathers the tiles' areas.
 fn run_tiled(
@@ -353,6 +353,82 @@ fn one_tile_and_one_cell_rasters() {
             compare(&ad8_stage("tiled aread8", |f| (options(f), None)), &f, t, 1).unwrap();
         }
     }
+}
+
+fn dual_reference(f: &Fixture) -> Vec<Layer> {
+    let p = reference::directions(f);
+    let checked = area_d8(f.grid(), &p, true);
+    let unchecked = area_d8(f.grid(), &p, false);
+    let both = area_d8_dual(f.grid(), &p);
+    assert_eq!(both.unchecked, unchecked);
+    assert_eq!(both.into_checked(), checked);
+    vec![
+        Layer::f32("checked", checked),
+        Layer::f32("unchecked", unchecked),
+    ]
+}
+
+fn dual_tiled(f: &Fixture, spec: &TileSpec, area: AreaOptions) -> (Vec<Layer>, TiledAreaStats) {
+    let p = reference::directions(f);
+    let source = GridDirections::new(f.width, f.height, &p).unwrap();
+    let checked = Mutex::new(vec![f32::NAN; f.cells()]);
+    let unchecked = Mutex::new(vec![f32::NAN; f.cells()]);
+    let place = |out: &Mutex<Vec<f32>>, rect: Rect, data: &[f32]| {
+        let mut out = out.lock().unwrap();
+        for (row, values) in data.chunks_exact(rect.width).enumerate() {
+            let start = (rect.y + row) * f.width + rect.x;
+            let dst = &mut out[start..][..rect.width];
+            assert!(dst.iter().all(|v| v.is_nan()), "tile delivered twice");
+            dst.copy_from_slice(values);
+        }
+        Ok(())
+    };
+    let options = TiledAreaOptions::new(area);
+    let stats = area_d8_tiled_outputs(
+        spec,
+        &source,
+        &options,
+        &|_, rect, data| place(&checked, rect, data),
+        Some(&|_, rect, data| place(&unchecked, rect, data)),
+    )
+    .unwrap();
+    (
+        vec![
+            Layer::f32("checked", checked.into_inner().unwrap()),
+            Layer::f32("unchecked", unchecked.into_inner().unwrap()),
+        ],
+        stats,
+    )
+}
+
+#[test]
+fn dual_outputs_match_separate_accumulations() {
+    for area in [
+        AreaOptions::new(true),
+        AreaOptions {
+            replay_above: 0,
+            ..AreaOptions::new(true)
+        },
+        AreaOptions::new(true).with_arithmetic(Arithmetic::Exact),
+    ] {
+        let stage = stage("dual aread8", dual_reference, move |f, spec| {
+            dual_tiled(f, spec, area).0
+        })
+        .applies_to(|_| true);
+        assert_suite(&stage, &TILE_SIZES, &THREADS);
+    }
+}
+
+#[test]
+#[ignore = "17.6 M cells: cargo test --release --test area_tiled -- --ignored"]
+fn dual_output_replays_rounding_above_two_to_the_24() {
+    let ramp = large_suite().pop().unwrap();
+    let stage = stage("dual aread8 rounding", dual_reference, |f, spec| {
+        let (layers, stats) = dual_tiled(f, spec, AreaOptions::new(true));
+        assert!(stats.graph.replay_nodes > 0 && stats.graph.max_area > 1 << 24);
+        layers
+    });
+    compare(&stage, &ramp, 32, 8).unwrap();
 }
 
 /// The 17.6 M-cell ramp: in memory its mainstem rounds past 2^24; tiled

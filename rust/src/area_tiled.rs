@@ -61,9 +61,9 @@
 //! Nodata propagates identically: in memory a contaminated cell completes
 //! without an area and contaminates its downstream cells, and a blocked
 //! cell (the `k == 4 && other == 0` quirk, or a cycle) never completes, so
-//! its downstream cells never do. Both leave every downstream cell nodata,
-//! so a single "poisoned" bit per exit suffices; Pass 2 injects it as a
-//! nodata inflow that contaminates the receiving cell even under `-nc`.
+//! its downstream cells never do. A nodata inflow from a blocked exit
+//! poisons the receiving cell even under -nc. Dual output propagates
+//! edge contamination separately so the same sums serve both outputs.
 //! The quirk itself, edge contamination and `-nc` are evaluated from the
 //! halo exactly as in memory: halo cells outside the raster are
 //! `DIRECTION_NODATA`, which contaminates exactly the raster's edge cells
@@ -102,8 +102,10 @@ const COUNT: u8 = 15;
 const CONTAMINATED: u8 = 16;
 const INACTIVE: u8 = 32;
 const HEAD: u8 = 64;
-/// Halo cells; core states never reach 128.
-const RING: u8 = 128;
+/// A missing inflow due to a blocked dependency, independent of edge checking.
+const BLOCKED: u8 = 128;
+/// An inactive cell with HEAD set is a halo cell.
+const RING: u8 = INACTIVE | HEAD;
 /// Core cells on the flow path being traced, and cells whose exit is known.
 const TRACING: u8 = 0xFE;
 const TRACED: u8 = 0xFF;
@@ -127,6 +129,8 @@ pub enum Arithmetic {
 pub struct AreaOptions {
     /// Edge contamination (`false` for `-nc`).
     pub check_contamination: bool,
+    /// Retain unchecked values alongside the edge-checked product.
+    pub dual_output: bool,
     pub arithmetic: Arithmetic,
     /// Exits with an inflow whose exact area exceeds this are replayed in
     /// `f32` (at most [`F32_EXACT_LIMIT`], the default). Lower values only
@@ -138,6 +142,7 @@ impl AreaOptions {
     pub fn new(check_contamination: bool) -> Self {
         Self {
             check_contamination,
+            dual_output: false,
             arithmetic: Arithmetic::TauDem,
             replay_above: F32_EXACT_LIMIT,
         }
@@ -145,6 +150,11 @@ impl AreaOptions {
 
     pub fn with_arithmetic(mut self, arithmetic: Arithmetic) -> Self {
         self.arithmetic = arithmetic;
+        self
+    }
+
+    pub fn with_dual_output(mut self, dual: bool) -> Self {
+        self.dual_output = dual && self.check_contamination;
         self
     }
 
@@ -283,10 +293,23 @@ fn accumulate<V: Value>(
     dir: &[u8],
     state: &mut [u8],
     vals: &mut [V],
+    options: &AreaOptions,
+) -> u64 {
+    if options.dual_output {
+        accumulate_core::<V, true>(g, dir, state, vals, options.check_contamination)
+    } else {
+        accumulate_core::<V, false>(g, dir, state, vals, options.check_contamination)
+    }
+}
+
+fn accumulate_core<V: Value, const DUAL: bool>(
+    g: &Geom,
+    dir: &[u8],
+    state: &mut [u8],
+    vals: &mut [V],
     check_contamination: bool,
 ) -> u64 {
     debug_assert!(dir.len() == g.cells() && state.len() == g.cells() && vals.len() == g.cells());
-    g.for_ring(|bx, by| state[by * g.bw + bx] = RING);
     for ly in 0..g.h {
         let edge_row = ly == 0 || ly + 1 == g.h;
         for lx in 0..g.w {
@@ -306,6 +329,9 @@ fn accumulate<V: Value>(
                 if other == OPPOSITE[k] {
                     if edge && g.outside(lx, ly, k) {
                         poisoned |= vals[j] == V::NODATA;
+                        if DUAL {
+                            nodata_neighbor |= state[j] & CONTAMINATED != 0;
+                        }
                     } else {
                         incoming += 1;
                     }
@@ -317,9 +343,10 @@ fn accumulate<V: Value>(
                 }
                 nodata_neighbor |= other == DIRECTION_NODATA;
             }
-            let contaminated = (check_contamination && nodata_neighbor) || poisoned;
+            let contaminated = check_contamination && nodata_neighbor;
             state[i] = incoming
                 | (u8::from(contaminated) * CONTAMINATED)
+                | (u8::from(poisoned) * BLOCKED)
                 | (u8::from(incoming == 0) * HEAD);
         }
     }
@@ -329,7 +356,7 @@ fn accumulate<V: Value>(
             let start = g.at(lx, ly);
             // Heads have no upstream cell in the core, so no walk reaches them.
             if state[start] & HEAD != 0 {
-                visited += walk(g, dir, state, vals, start);
+                visited += walk::<V, DUAL>(g, dir, state, vals, start);
             }
         }
     }
@@ -339,13 +366,20 @@ fn accumulate<V: Value>(
 /// Accumulates `start` and continues downstream through every cell whose
 /// last upstream neighbor this walk completes.
 #[inline]
-fn walk<V: Value>(g: &Geom, dir: &[u8], state: &mut [u8], vals: &mut [V], start: usize) -> u64 {
+fn walk<V: Value, const DUAL: bool>(
+    g: &Geom,
+    dir: &[u8],
+    state: &mut [u8],
+    vals: &mut [V],
+    start: usize,
+) -> u64 {
+    const FLAGS: u8 = CONTAMINATED | BLOCKED;
     let mut i = start;
-    let mut contaminated = state[i] & CONTAMINATED != 0;
+    let mut flags = state[i] & FLAGS;
     let mut visited = 0;
     loop {
         visited += 1;
-        if !contaminated {
+        if flags & (if DUAL { BLOCKED } else { FLAGS }) == 0 {
             let mut sum = V::ONE;
             for k in 1..9 {
                 let j = g.step(i, k);
@@ -355,26 +389,23 @@ fn walk<V: Value>(g: &Geom, dir: &[u8], state: &mut [u8], vals: &mut [V], start:
             }
             vals[i] = sum;
         }
-        state[i] = INACTIVE;
+        state[i] = INACTIVE | if DUAL { flags } else { 0 };
         let k = dir[i] as usize;
         if k == 0 {
             break;
         }
         let j = g.step(i, k);
-        let mut s = state[j];
+        let s = state[j];
         // Halo cells are another tile's; inactive cells never accumulate.
-        if s & (RING | INACTIVE) != 0 {
+        if s & INACTIVE != 0 {
             break;
         }
-        if contaminated {
-            s |= CONTAMINATED;
-        }
-        s -= 1;
+        let s = (s | flags) - 1;
         state[j] = s;
         if s & COUNT != 0 {
             break;
         }
-        contaminated = s & CONTAMINATED != 0;
+        flags = s & FLAGS;
         i = j;
     }
     visited
@@ -431,6 +462,7 @@ struct Exit {
     local: u32,
     /// Direction to the downstream cell.
     k: u8,
+    contaminated: bool,
     /// Pass 1's `f32` value (`SCALAR_NODATA` when contaminated or blocked).
     value: f32,
     /// The exact count of the tile's cells draining to it.
@@ -487,12 +519,15 @@ pub fn tile_area_pass1(
     check_buffer(&g, dir)?;
     let exact_counts = (g.w * g.h) as u64 > F32_EXACT_LIMIT;
     scratch.prepare(g.cells(), exact_counts);
-    let check = options.check_contamination;
-    g.for_ring(|bx, by| scratch.area[by * g.bw + bx] = 0.0);
-    let cells = accumulate(&g, dir, &mut scratch.state, &mut scratch.area, check);
+    g.for_ring(|bx, by| {
+        let i = by * g.bw + bx;
+        scratch.area[i] = 0.0;
+        scratch.state[i] = RING;
+    });
+    let cells = accumulate(&g, dir, &mut scratch.state, &mut scratch.area, options);
     if exact_counts {
         g.for_ring(|bx, by| scratch.counts[by * g.bw + bx] = 0);
-        accumulate(&g, dir, &mut scratch.state, &mut scratch.counts, check);
+        accumulate(&g, dir, &mut scratch.state, &mut scratch.counts, options);
     }
 
     let mut exits = Vec::new();
@@ -511,6 +546,7 @@ pub fn tile_area_pass1(
             exits.push(Exit {
                 local: (ly * g.w + lx) as u32,
                 k: k as u8,
+                contaminated: options.dual_output && scratch.state[i] & CONTAMINATED != 0,
                 value,
                 count,
             });
@@ -857,12 +893,21 @@ impl AreaTiles {
             entries: summaries.iter().map(|s| s.entries.len() as u64).sum(),
             ..GraphStats::default()
         };
+        let mut contaminated = Vec::new();
+        if options.dual_output {
+            contaminated.extend(
+                summaries
+                    .iter()
+                    .flat_map(|s| s.exits.iter().map(|e| e.contaminated)),
+            );
+        }
         let graph = Graph::build(&spec, &summaries, &offsets)?;
         stats.bytes = summaries
             .iter()
             .map(|s| (s.exits.capacity() * size_of::<Exit>() + s.entries.capacity() * 8) as u64)
             .sum::<u64>()
-            + graph.bytes();
+            + graph.bytes()
+            + contaminated.capacity() as u64;
         drop(summaries);
         let Graph {
             local,
@@ -886,6 +931,9 @@ impl AreaTiles {
                 continue;
             }
             let (i, m) = (i as usize, m as usize);
+            if options.dual_output && contaminated[i] {
+                contaminated[m] = true;
+            }
             if poisoned[i] {
                 poisoned[m] = true;
             } else if !poisoned[m] {
@@ -924,6 +972,7 @@ impl AreaTiles {
             options,
             offsets,
             local,
+            contaminated,
             value: Vec::new(),
             exact: Vec::new(),
             stats,
@@ -1071,6 +1120,7 @@ pub struct SolvedArea {
     options: AreaOptions,
     offsets: Vec<u32>,
     local: Vec<u32>,
+    contaminated: Vec<bool>,
     /// Final `f32` value of each exit ([`Arithmetic::TauDem`]).
     value: Vec<f32>,
     /// Exact count of each exit, `u64::MAX` when nodata ([`Arithmetic::Exact`],
@@ -1092,6 +1142,7 @@ impl SolvedArea {
     pub fn bytes(&self) -> u64 {
         (self.offsets.capacity() * 4
             + self.local.capacity() * 4
+            + self.contaminated.capacity()
             + self.value.capacity() * 4
             + self.exact.capacity() * 8) as u64
     }
@@ -1115,12 +1166,14 @@ impl SolvedArea {
         g: &Geom,
         dir: &[u8],
         vals: &mut [V],
+        state: &mut [u8],
         value: impl Fn(usize) -> V,
     ) -> Result<()> {
         let mut missing = None;
         g.for_ring(|bx, by| {
             let j = by * g.bw + bx;
             vals[j] = V::ZERO;
+            state[j] = RING;
             let k = dir[j] as usize;
             if !(1..=8).contains(&k) {
                 return;
@@ -1137,7 +1190,13 @@ impl SolvedArea {
             let x = (halo.core.x + bx).wrapping_sub(1);
             let y = (halo.core.y + by).wrapping_sub(1);
             match self.node_at(x, y) {
-                Some(node) => vals[j] = value(node as usize),
+                Some(node) => {
+                    let node = node as usize;
+                    vals[j] = value(node);
+                    if self.options.dual_output && self.contaminated[node] {
+                        state[j] |= CONTAMINATED;
+                    }
+                }
                 None => missing = Some((x, y)),
             }
         });
@@ -1193,8 +1252,8 @@ impl SolvedArea {
         check_buffer(&g, dir)?;
         scratch.prepare(g.cells(), true);
         let (state, counts) = (&mut scratch.state, &mut scratch.counts);
-        self.fill_ring(&halo, &g, dir, counts, |n| self.exact[n])?;
-        accumulate(&g, dir, state, counts, self.options.check_contamination);
+        self.fill_ring(&halo, &g, dir, counts, state, |n| self.exact[n])?;
+        accumulate(&g, dir, state, counts, &self.options);
         let limit = self.options.replay_above;
         let rect = halo.core;
         let mut out = Vec::with_capacity(nodes.len());
@@ -1221,7 +1280,7 @@ impl SolvedArea {
                 }
                 top.1 += 1;
                 let j = g.step(c, k);
-                if dir[j] == OPPOSITE[k] && state[j] != RING && counts[j] > limit {
+                if dir[j] == OPPOSITE[k] && state[j] & RING != RING && counts[j] > limit {
                     stack.push((j, 1));
                 }
             }
@@ -1234,7 +1293,7 @@ impl SolvedArea {
                     if dir[j] != OPPOSITE[k] {
                         continue;
                     }
-                    let op = if state[j] == RING {
+                    let op = if state[j] & RING == RING {
                         let bx = j % g.bw;
                         let by = j / g.bw;
                         let x = (rect.x + bx).wrapping_sub(1);
@@ -1274,15 +1333,78 @@ impl SolvedArea {
         dir: &[u8],
         scratch: &'s mut AreaScratch,
     ) -> Result<(&'s [f32], u64)> {
+        let (g, cells) = self.accumulate_final(id, dir, scratch)?;
+        self.mask_checked(&g, scratch);
+        Ok((&scratch.area[..g.w * g.h], cells))
+    }
+
+    /// Emits the unchecked core first, then masks the same buffer and
+    /// delivers the primary core. Call with dual output enabled to get both
+    /// products when edge checking is active.
+    pub fn emit(
+        &self,
+        id: TileId,
+        dir: &[u8],
+        scratch: &mut AreaScratch,
+        primary: Option<&AreaSink<'_>>,
+        unchecked: Option<&AreaSink<'_>>,
+    ) -> Result<u64> {
+        let (g, cells) = self.accumulate_final(id, dir, scratch)?;
+        let rect = self.spec.rect(id);
+        if let Some(sink) = unchecked {
+            debug_assert!(self.options.dual_output || !self.options.check_contamination);
+            sink(id, rect, &scratch.area[..g.w * g.h])?;
+        }
+        if let Some(sink) = primary {
+            self.mask_checked(&g, scratch);
+            sink(id, rect, &scratch.area[..g.w * g.h])?;
+        } else {
+            std::hint::black_box(&scratch.area[..g.w * g.h]);
+        }
+        Ok(cells)
+    }
+
+    fn mask_checked(&self, g: &Geom, scratch: &mut AreaScratch) {
+        if self.options.dual_output {
+            for ly in 0..g.h {
+                let from = g.at(0, ly);
+                let row = &scratch.state[from..from + g.w];
+                for (area, &state) in scratch.area[ly * g.w..][..g.w].iter_mut().zip(row) {
+                    if state & CONTAMINATED != 0 {
+                        *area = SCALAR_NODATA;
+                    }
+                }
+            }
+        }
+    }
+
+    fn accumulate_final(
+        &self,
+        id: TileId,
+        dir: &[u8],
+        scratch: &mut AreaScratch,
+    ) -> Result<(Geom, u64)> {
         let halo = self.spec.halo_window(id);
         let g = Geom::new(&halo)?;
         check_buffer(&g, dir)?;
-        let check = self.options.check_contamination;
         let cells;
         if self.options.arithmetic == Arithmetic::Exact {
             scratch.prepare(g.cells(), true);
-            self.fill_ring(&halo, &g, dir, &mut scratch.counts, |n| self.exact[n])?;
-            cells = accumulate(&g, dir, &mut scratch.state, &mut scratch.counts, check);
+            self.fill_ring(
+                &halo,
+                &g,
+                dir,
+                &mut scratch.counts,
+                &mut scratch.state,
+                |n| self.exact[n],
+            )?;
+            cells = accumulate(
+                &g,
+                dir,
+                &mut scratch.state,
+                &mut scratch.counts,
+                &self.options,
+            );
             for ly in 0..g.h {
                 for lx in 0..g.w {
                     let c = scratch.counts[g.at(lx, ly)];
@@ -1295,15 +1417,23 @@ impl SolvedArea {
             }
         } else {
             scratch.prepare(g.cells(), false);
-            self.fill_ring(&halo, &g, dir, &mut scratch.area, |n| self.value[n])?;
-            cells = accumulate(&g, dir, &mut scratch.state, &mut scratch.area, check);
+            self.fill_ring(&halo, &g, dir, &mut scratch.area, &mut scratch.state, |n| {
+                self.value[n]
+            })?;
+            cells = accumulate(
+                &g,
+                dir,
+                &mut scratch.state,
+                &mut scratch.area,
+                &self.options,
+            );
             // Compact the core rows to the front, in place.
             for ly in 0..g.h {
                 let from = g.at(0, ly);
                 scratch.area.copy_within(from..from + g.w, ly * g.w);
             }
         }
-        Ok((&scratch.area[..g.w * g.h], cells))
+        Ok((g, cells))
     }
 }
 
@@ -1414,6 +1544,17 @@ pub fn area_d8_tiled(
     options: &TiledAreaOptions,
     sink: &AreaSink<'_>,
 ) -> Result<TiledAreaStats> {
+    area_d8_tiled_outputs(spec, source, options, sink, None)
+}
+
+/// Tiled AreaD8 with an optional second sink for unchecked values.
+pub fn area_d8_tiled_outputs(
+    spec: &TileSpec,
+    source: &dyn DirectionSource,
+    options: &TiledAreaOptions,
+    sink: &AreaSink<'_>,
+    unchecked: Option<&AreaSink<'_>>,
+) -> Result<TiledAreaStats> {
     let workers = if options.workers == 0 {
         workers::threads()
     } else {
@@ -1423,7 +1564,7 @@ pub fn area_d8_tiled(
     let mut buffers: Vec<Worker> = (0..workers.min(ids.len()).max(1))
         .map(|_| Worker::default())
         .collect();
-    let tiles = AreaTiles::new(*spec, options.area)?;
+    let tiles = AreaTiles::new(*spec, options.area.with_dual_output(unchecked.is_some()))?;
     let cached = options.cache.as_ref().map(|cache| {
         (
             cache.store::<u8>(
@@ -1480,9 +1621,7 @@ pub fn area_d8_tiled(
         let Worker { dir, scratch } = worker;
         let halo = spec.halo_window(id);
         last.read_halo(id, &halo, dir)?;
-        let (area, cells) = solved.pass2(id, dir, scratch)?;
-        sink(id, halo.core, area)?;
-        Ok(cells)
+        solved.emit(id, dir, scratch, Some(sink), unchecked)
     })?;
     drop(pass2);
     let pass2_seconds = start.elapsed().as_secs_f64();
@@ -1578,7 +1717,8 @@ pub fn plan(
         } else {
             2 * (width as u64).div_ceil(256) * threads as u64 * OUTPUT_BLOCK
         };
-        let writer = 2 * threads as u64 * OUTPUT_BLOCK + partial;
+        let writer = u64::from(options.dual_output) + 1;
+        let writer = writer * (2 * threads as u64 * OUTPUT_BLOCK + partial);
         (worker, graph, writer)
     };
     let spec = match execution.tile_size {

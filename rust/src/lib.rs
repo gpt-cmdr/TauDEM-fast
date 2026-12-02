@@ -10,9 +10,10 @@ mod flood;
 pub mod pipeline_tiled;
 pub mod pitremove_tiled;
 pub mod profile;
+pub mod threshold;
 pub mod tiling;
 
-pub use area::area_d8;
+pub use area::{DualArea, area_d8, area_d8_dual};
 pub use d8::{D8Result, SteepFlow, Surface, d8_flow, d8_steep};
 pub use flood::{MAX_TILE, pit_remove, pit_remove_with_tiles};
 

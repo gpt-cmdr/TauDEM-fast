@@ -24,6 +24,42 @@ const _: () = assert!(align_of::<f32>() == align_of::<AtomicU32>());
 /// fixed neighbor order once all of them are final, so the result does not
 /// depend on which thread visits which cell.
 pub fn area_d8(grid: Grid, direction: &[u8], check_contamination: bool) -> Vec<f32> {
+    accumulate::<false>(grid, direction, check_contamination).0
+}
+
+/// Both AreaD8 products share the same values and the traversal's edge flags.
+pub struct DualArea {
+    pub unchecked: Vec<f32>,
+    state: Vec<u8>,
+}
+
+impl DualArea {
+    /// Applies the propagated contamination flags in place.
+    pub fn into_checked(mut self) -> Vec<f32> {
+        self.unchecked
+            .par_iter_mut()
+            .zip(self.state)
+            .for_each(|(area, state)| {
+                if state & CONTAMINATED != 0 {
+                    *area = SCALAR_NODATA;
+                }
+            });
+        self.unchecked
+    }
+}
+
+/// Accumulates once, retaining unchecked values and the contamination flags
+/// needed to produce the checked raster.
+pub fn area_d8_dual(grid: Grid, direction: &[u8]) -> DualArea {
+    let (unchecked, state) = accumulate::<true>(grid, direction, true);
+    DualArea { unchecked, state }
+}
+
+fn accumulate<const DUAL: bool>(
+    grid: Grid,
+    direction: &[u8],
+    check_contamination: bool,
+) -> (Vec<f32>, Vec<u8>) {
     assert_eq!(direction.len(), grid.cells);
     let indegree = profile::span("area.indegree");
     let mut state = vec![INACTIVE; grid.cells];
@@ -69,25 +105,31 @@ pub fn area_d8(grid: Grid, direction: &[u8], check_contamination: bool) -> Vec<f
             for start in block * BLOCK..end {
                 // Heads are never decremented, so this test cannot race.
                 if shared_state[start].load(Ordering::Relaxed) & HEAD != 0 {
-                    visited += walk(grid, direction, shared_state, shared_area, start);
+                    visited += walk::<DUAL>(grid, direction, shared_state, shared_area, start);
                 }
             }
             visited
         })
         .sum::<u64>();
     profile::count("area.cells_accumulated", total);
-    area
+    (area, state)
 }
 
 /// Accumulates `start` and continues downstream through every cell whose
 /// last upstream neighbor this walk completes. Returns the cells visited.
-fn walk(grid: Grid, direction: &[u8], state: &[AtomicU8], area: &[AtomicU32], start: usize) -> u64 {
+fn walk<const DUAL: bool>(
+    grid: Grid,
+    direction: &[u8],
+    state: &[AtomicU8],
+    area: &[AtomicU32],
+    start: usize,
+) -> u64 {
     let mut i = start;
     let mut contaminated = state[i].load(Ordering::Relaxed) & CONTAMINATED != 0;
     let mut visited = 0;
     loop {
         visited += 1;
-        if !contaminated {
+        if DUAL || !contaminated {
             let mut sum = 1.0f32;
             grid.for_neighbors(i, 1, |k, j| {
                 if direction[j] == OPPOSITE[k] {
@@ -96,7 +138,8 @@ fn walk(grid: Grid, direction: &[u8], state: &[AtomicU8], area: &[AtomicU32], st
             });
             area[i].store(sum.to_bits(), Ordering::Relaxed);
         }
-        state[i].store(INACTIVE, Ordering::Relaxed);
+        let done = INACTIVE | (u8::from(DUAL && contaminated) * CONTAMINATED);
+        state[i].store(done, Ordering::Relaxed);
         let k = direction[i] as usize;
         if k == 0 {
             break;
@@ -110,7 +153,7 @@ fn walk(grid: Grid, direction: &[u8], state: &[AtomicU8], area: &[AtomicU32], st
         let Some(j) = next else { break };
         // Only cells that never accumulate (nodata, invalid codes) are
         // inactive here: a cell downstream of `i` cannot have completed.
-        if state[j].load(Ordering::Relaxed) == INACTIVE {
+        if state[j].load(Ordering::Relaxed) & INACTIVE != 0 {
             break;
         }
         if contaminated {
