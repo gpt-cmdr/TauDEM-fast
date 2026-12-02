@@ -149,7 +149,7 @@ impl Counts {
 
 /// Coverage QA accumulated over the bands.
 #[derive(Default)]
-struct Qa {
+pub(crate) struct Qa {
     /// The parent and (when given) subject masks; none for whole-grid checking.
     masks: Option<(AoiMask, Option<AoiMask>)>,
     parent: Counts,
@@ -162,7 +162,7 @@ struct Qa {
 }
 
 impl Qa {
-    fn add(&self, width: usize, row: usize, valid: &[bool], edge: &[bool]) {
+    pub(crate) fn add(&self, width: usize, row: usize, valid: &[bool], edge: &[bool]) {
         let rows = valid.len() / width;
         let n = valid.len() as u64;
         let valid_cells = valid.iter().filter(|&&v| v).count() as u64;
@@ -212,7 +212,7 @@ impl Qa {
     }
 
     /// `delineation_edge_qa`'s result.
-    fn summary(&self, cells: u64, edge_check: bool) -> Result<Value> {
+    pub(crate) fn summary(&self, cells: u64, edge_check: bool) -> Result<Value> {
         let valid = self.valid.load(Relaxed);
         let edge = self.edge.load(Relaxed);
         let (metrics, aoi_edge, aoi_nodata, halo, parent) = match &self.masks {
@@ -334,15 +334,15 @@ impl LabelRows for Source<'_> {
 }
 
 /// The DEM grid's georeferencing, checked as `read_taudem_outputs` checks it.
-struct GridInfo {
-    width: usize,
-    height: usize,
-    gt: [f64; 6],
-    crs: SpatialRef,
-    ft_per_unit: f64,
+pub(crate) struct GridInfo {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) gt: [f64; 6],
+    pub(crate) crs: SpatialRef,
+    pub(crate) ft_per_unit: f64,
 }
 
-fn grid_info(fel: &Raster) -> Result<GridInfo> {
+pub(crate) fn grid_info(fel: &Raster) -> Result<GridInfo> {
     let (width, height) = fel.dimensions();
     let gt = fel.geo_transform();
     let crs = fel.crs();
@@ -457,8 +457,16 @@ fn aoi_mask(path: &str, name: &str, grid: &GridInfo) -> Result<AoiMask> {
 }
 
 fn qa_from_options(options: &Options, grid: &GridInfo) -> Result<Qa> {
-    let parent = options.get("--parent-domain");
-    let subject = options.get("--subject-area");
+    qa_masks(
+        options.get("--parent-domain"),
+        options.get("--subject-area"),
+        grid,
+    )
+}
+
+/// Coverage QA over the parent and subject polygons at these paths, checked
+/// as `delineation_edge_qa` checks them; whole-grid without a parent.
+pub(crate) fn qa_masks(parent: Option<&str>, subject: Option<&str>, grid: &GridInfo) -> Result<Qa> {
     let masks = match (parent, subject) {
         (None, Some(_)) => {
             return Err("INPUT_ARTIFACT_INVALID: subject_area requires parent_domain".into());
@@ -476,7 +484,7 @@ fn qa_from_options(options: &Options, grid: &GridInfo) -> Result<Qa> {
 }
 
 /// A stream link table read from `streams.shp`.
-struct Streams {
+pub(crate) struct Streams {
     layer: Layer,
     /// The `crs` its GeoParquet metadata records.
     crs: Value,
@@ -497,7 +505,7 @@ fn integer(value: &FieldValue, name: &str) -> Result<i64> {
     }
 }
 
-fn read_streams(path: &str, grid: &GridInfo) -> Result<Streams> {
+pub(crate) fn read_streams(path: &str, grid: &GridInfo) -> Result<Streams> {
     let mut dataset = open_vector(path, &VectorOpenOptions::default())
         .map_err(|e| format!("reading {path}: {e}"))?;
     if dataset.layers.len() != 1 {
@@ -857,7 +865,7 @@ fn subcatchment_columns(
 }
 
 /// JSON as Python's `json.dumps(value, indent=2, sort_keys=True) + "\n"`.
-fn python_json(value: &Value) -> String {
+pub(crate) fn python_json(value: &Value) -> String {
     fn write(value: &Value, indent: usize, out: &mut String) {
         match value {
             Value::Object(map) if !map.is_empty() => {
@@ -902,6 +910,46 @@ fn band_rows(options: &Options, grid: &GridInfo) -> Result<usize> {
             .ok_or_else(|| format!("invalid --band-rows {v:?}").into()),
         None => Ok(polygonize::default_band_rows(grid.width, grid.height)),
     }
+}
+
+/// Where [`write_products`] writes.
+pub(crate) struct Products {
+    pub(crate) subcatchments: String,
+    pub(crate) streams: String,
+    pub(crate) outlets: String,
+    pub(crate) qa: String,
+}
+
+/// Writes the three GeoParquet files and `qa.json` as
+/// `write_delineation_artifacts` writes them, from the traced catchments,
+/// the stream table and the coverage QA accumulated while tracing. Returns
+/// the QA summary.
+pub(crate) fn write_products(
+    catchments: &[Catchment],
+    streams: &Streams,
+    grid: &GridInfo,
+    qa: &Qa,
+    edge_check: bool,
+    method: &str,
+    paths: &Products,
+) -> Result<Value> {
+    let crs = crs_json(&grid.crs)?;
+    let subcatchments = subcatchment_columns(catchments, streams, grid)?;
+    write_geoparquet(&paths.streams, streams_columns(streams)?, &streams.crs)?;
+    write_geoparquet(&paths.subcatchments, subcatchments, &crs)?;
+    write_geoparquet(&paths.outlets, outlets_columns(streams), &crs)?;
+    let mut summary = qa.summary((grid.width * grid.height) as u64, edge_check)?;
+    let object = summary.as_object_mut().expect("an object");
+    object.insert("catchment_count".into(), json!(catchments.len()));
+    object.insert("flow_direction_method".into(), json!(method));
+    object.insert("unique_receiver_method".into(), json!("d8"));
+    object.insert("original_strahler_order_preserved".into(), json!(true));
+    object.insert(
+        "review_reason".into(),
+        json!("Spatial review is assembled by the stage coordinator via ras2cng."),
+    );
+    std::fs::write(&paths.qa, python_json(&summary))?;
+    Ok(summary)
 }
 
 /// `taudem-rs polygonize`.
@@ -955,7 +1003,6 @@ pub fn run_polygonize(args: &[String]) -> Result<()> {
     check_grid(&grid, &checked, "checked contributing area")?;
     let streams = read_streams(net_path, &grid)?;
     let qa = qa_from_options(&options, &grid)?;
-    let crs = crs_json(&grid.crs)?;
     let rows = band_rows(&options, &grid)?;
     let read_inputs = start.elapsed();
 
@@ -979,36 +1026,20 @@ pub fn run_polygonize(args: &[String]) -> Result<()> {
         return Err("NO_QUALIFIED_CANDIDATES: stream threshold produced no catchments".into());
     }
     let writing = Instant::now();
-    let subcatchments = subcatchment_columns(&catchments, &streams, &grid)?;
-    write_geoparquet(
-        &out("--streams", "streams.geoparquet"),
-        streams_columns(&streams)?,
-        &streams.crs,
-    )?;
-    write_geoparquet(
-        &out("--subcatchments", "subcatchments.geoparquet"),
-        subcatchments,
-        &crs,
-    )?;
-    write_geoparquet(
-        &out("--outlets", "outlets.geoparquet"),
-        outlets_columns(&streams),
-        &crs,
-    )?;
-    let mut summary = qa.summary(
-        (grid.width * grid.height) as u64,
+    write_products(
+        &catchments,
+        &streams,
+        &grid,
+        &qa,
         !options.has("--no-edge-check"),
+        method,
+        &Products {
+            subcatchments: out("--subcatchments", "subcatchments.geoparquet"),
+            streams: out("--streams", "streams.geoparquet"),
+            outlets: out("--outlets", "outlets.geoparquet"),
+            qa: out("--qa", "qa.json"),
+        },
     )?;
-    let object = summary.as_object_mut().expect("an object");
-    object.insert("catchment_count".into(), json!(catchments.len()));
-    object.insert("flow_direction_method".into(), json!(method));
-    object.insert("unique_receiver_method".into(), json!("d8"));
-    object.insert("original_strahler_order_preserved".into(), json!(true));
-    object.insert(
-        "review_reason".into(),
-        json!("Spatial review is assembled by the stage coordinator via ras2cng."),
-    );
-    std::fs::write(out("--qa", "qa.json"), python_json(&summary))?;
     eprintln!(
         "polygonize: {} catchments from {} x {} cells; inputs {:.3} s, trace {:.3} s, write {:.3} s, total {:.3} s",
         catchments.len(),

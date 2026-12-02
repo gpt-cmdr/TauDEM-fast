@@ -67,15 +67,15 @@ fn writer<T: RasterElement + Default>(
 }
 
 /// The four COG products of one attempt (a wavefront rerun makes new ones).
-struct Cogs {
-    fel: CogTiles,
-    p: CogTiles,
-    area: CogTiles,
-    edge: CogTiles,
+pub(crate) struct Cogs {
+    pub(crate) fel: CogTiles,
+    pub(crate) p: CogTiles,
+    pub(crate) area: CogTiles,
+    pub(crate) edge: CogTiles,
 }
 
 impl Cogs {
-    fn create(
+    pub(crate) fn create(
         request: &CogRequest,
         header: &RasterDataset,
         spec: TileSpec,
@@ -110,7 +110,7 @@ impl Cogs {
         })
     }
 
-    fn finish(self) -> Result<()> {
+    pub(crate) fn finish(self) -> Result<()> {
         for (tiles, product) in [
             (self.fel, CogProduct::FilledDem),
             (self.p, CogProduct::FlowDirection),
@@ -380,7 +380,7 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1u64 << 20) as f64
 }
 
-fn report_plan(plan: &PipelinePlan) {
+pub(crate) fn report_plan(plan: &PipelinePlan) {
     let (tw, th) = plan.spec.tile_size();
     println!(
         "Tiled pipeline: {} tiles of {tw} x {th}, {} workers; budget {:.0} MiB = cache {:.0} + \
@@ -397,7 +397,7 @@ fn report_plan(plan: &PipelinePlan) {
     );
 }
 
-fn report(stats: &PipelineStats) {
+pub(crate) fn report(stats: &PipelineStats) {
     let describe = |name: &str| match name {
         "pass_a" => "Pass A (PitRemove Pass 1, spill graph)",
         "pass_b" => "Pass B (PitRemove Pass 2 + D8 steep, sd8, tile flats)",
