@@ -120,6 +120,24 @@ Rust result from that campaign. [CLB-t3 LiDAR fleet](bench/results/clb-t3-real-l
 | Amite WA1 | 1,284 M | — | 73.35 s | 11.14 GiB |
 | Tickfaw WS1, tiled at `8G` | 3,991 M | — | 201.41 s | 7.34 GiB |
 
+None of this comes from approximating TauDEM. [Where the speed comes from](docs/why-its-fast.md)
+explains each stage. Most of it is flat routing: C++ rescans every flat cell
+once per step of the longest flat drainage path, and taudem-fast computes the
+same increments as a breadth-first distance field, visiting each cell once.
+
+Against [WhiteboxTools](bench/results/whitebox-2026-12.md), on one 8-core
+workstation, the same chain ran 3.6 to 10.5 times faster with 2 to 4 times less
+memory. WhiteboxTools does not reproduce TauDEM's results: it fills at the
+raster edge, routes flats and breaks ties differently. On flat terrain only
+36–58% of TauDEM's stream cells have a WhiteboxTools stream within 3 cells.
+
+| Terrain | Cells | WhiteboxTools 2.4 | taudem-fast | TauDEM streams within 3 cells |
+|---|---:|---:|---:|---:|
+| Spring Creek | 56 M | 7.48 s | 2.08 s | 90% |
+| RAS 7.0 template mosaic | 83 M | 18.26 s | 3.88 s | 87% |
+| Muncie | 36 M | 17.47 s | 1.77 s | 36% |
+| Lake Maurepas | 608 M | 370.11 s | 35.24 s | 58% |
+
 Full `delineate` also writes the COGs, GeoParquet and QA. The Windows runs used
 the case settings in their reports. D5's legacy baseline includes C++ MPI and
 Python postprocessing. The three latest ELC measurements use the optimized COG
