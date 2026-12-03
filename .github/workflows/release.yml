@@ -1,0 +1,217 @@
+name: release
+
+# Builds the TauDEM-fast release assets the way docs/releasing.md describes, on CLB
+# self-hosted runners:
+#   taudem-fast-v<version>-x86_64-pc-windows-msvc.zip       (scripts/release/build-release.ps1)
+#   taudem-fast-v<version>-x86_64-unknown-linux-musl.tar.gz (scripts/release/build-release.sh)
+#   taudem-fast-v<version>-source.tar.gz                    (scripts/release/build-release.sh)
+#   SHA256SUMS
+# A `v*` tag push builds and publishes. A manual run is a dry run unless `upload` is set;
+# it then also needs a tag ref. A pull request that changes the packaging runs the same
+# build as a dry run (never from forks). Publishing never replaces an asset that is already on a
+# release (no --clobber); a missing release is created as a draft.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release/**
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload the assets to the release for the selected tag (default is a dry run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    name: linux / musl and source archives
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clb-ci-linux, slurm]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup target add --toolchain 1.99.1 x86_64-unknown-linux-musl
+
+      - name: Build, test and package
+        env:
+          CARGO_BUILD_JOBS: "2"
+        run: bash scripts/release/build-release.sh "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: |
+            ${{ runner.temp }}/dist/taudem-fast-v*-x86_64-unknown-linux-musl.tar.gz
+            ${{ runner.temp }}/dist/taudem-fast-v*-source.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: windows / msvc archive
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Windows, X64, clb-ci-windows]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup target add --toolchain 1.99.1 x86_64-pc-windows-msvc
+
+      # The CLB Windows image has rustup but no cargo/rustc proxies on PATH; the release
+      # script calls `cargo +1.99.1`. Copies of rustup.exe named after the tools are proxies.
+      - name: Rustup proxies
+        run: |
+          proxies="$RUNNER_TEMP/rustup-proxies"
+          mkdir -p "$proxies"
+          for tool in cargo rustc; do cp "$(command -v rustup)" "$proxies/$tool.exe"; done
+          cygpath -w "$proxies" >> "$GITHUB_PATH"
+
+      # build-release.ps1 needs PowerShell 7.4+. The CLB template ships 7.7.0; otherwise
+      # fetch the pinned, checksummed portable build.
+      - name: PowerShell 7
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
+          if ($pwsh -and $pwsh.Version -ge [version]'7.4') { "pwsh $($pwsh.Version) at $($pwsh.Source)"; return }
+          $zip = Join-Path $env:RUNNER_TEMP 'PowerShell-7.7.0-win-x64.zip'
+          Invoke-WebRequest -UseBasicParsing 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '7C74E03B20A75B59715847439D046A6214B1863EE79B187872980F139BB4A05F') { throw 'PowerShell checksum mismatch' }
+          $dest = Join-Path $env:RUNNER_TEMP 'pwsh'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          tar -xf $zip -C $dest
+          if ($LASTEXITCODE) { throw "tar exit $LASTEXITCODE" }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dest
+
+      - name: Build, test and package
+        shell: pwsh
+        run: ./scripts/release/build-release.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'dist')
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: ${{ runner.temp }}/dist/taudem-fast-v*-x86_64-pc-windows-msvc.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  assets:
+    name: assemble SHA256SUMS
+    needs: [linux, windows]
+    runs-on: [self-hosted, Linux, X64, clb-ci-linux, slurm]
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: rust/Cargo.toml
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+
+      - name: Check names and write SHA256SUMS
+        id: check
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' rust/Cargo.toml)
+          if [[ $REF_TYPE == tag && $REF_NAME != "v$version" ]]; then
+            echo "Tag $REF_NAME does not match rust/Cargo.toml version $version" >&2
+            exit 1
+          fi
+          name="taudem-fast-v$version"
+          cd "$RUNNER_TEMP/assets"
+          # Same order as scripts/release/build-release.ps1 -ChecksumsOnly.
+          sha256sum "$name-x86_64-pc-windows-msvc.zip" \
+            "$name-x86_64-unknown-linux-musl.tar.gz" \
+            "$name-source.tar.gz" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          [[ $(ls | wc -l) == 4 ]] || { ls -l; echo 'Unexpected files' >&2; exit 1; }
+          tar -tzf "$name-x86_64-unknown-linux-musl.tar.gz"
+          python3 -m zipfile -l "$name-x86_64-pc-windows-msvc.zip"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "### TauDEM-fast v$version release assets"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: publish to GitHub release
+    needs: assets
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.upload == true)
+    # As in the other CLB-runner repositories, publishing stays GitHub-hosted: the
+    # contents:write token never reaches a shared self-hosted runner, and hosted minutes
+    # are free for this public repository. It only uploads the files built above.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: assets
+
+      - name: Upload (draft release if none exists)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -c SHA256SUMS
+          if existing=$(gh release view "$TAG" --json assets --jq '.assets[].name'); then
+            for f in *; do
+              if grep -qxF -- "$f" <<<"$existing"; then
+                echo "$TAG already has $f; refusing to replace release assets" >&2
+                exit 1
+              fi
+            done
+            gh release upload "$TAG" -- *
+          else
+            notes="docs/release-notes/$TAG.md"
+            gh release create "$TAG" --draft --verify-tag --title "TauDEM-fast $TAG" \
+              --notes "Release notes: https://github.com/$GH_REPO/blob/$TAG/$notes" -- *
+          fi
