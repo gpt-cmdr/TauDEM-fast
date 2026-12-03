@@ -1,12 +1,65 @@
 # Building and verifying a TauDEM-fast release
 
-The repository's Actions runner API returned zero self-hosted runners during
-v0.1.0 preparation. Build the release on the Windows workstation and on CLB
-Slurm. Both scripts build and test the same clean, committed source using
-Rust 1.99.1 and `Cargo.lock`. Record the commit and toolchain with the build
-evidence. Each binary archive also contains `SOURCE.txt` with its revision.
+## Primary path: the release workflow
 
-## Windows x64
+`.github/workflows/release.yml` builds the release on CLB's self-hosted GitHub
+Actions runners. It runs the same two scripts as the manual path below, with
+Rust 1.99.1 and `Cargo.lock`, from a clean checkout of the triggering commit:
+
+- `linux` (`[self-hosted, Linux, X64, clb-ci-linux, slurm]`) runs
+  `scripts/release/build-release.sh`. It produces the static
+  `x86_64-unknown-linux-musl` archive and the corresponding-source archive.
+- `windows` (`[self-hosted, Windows, X64, clb-ci-windows]`) runs
+  `scripts/release/build-release.ps1` with PowerShell 7. It produces the
+  `x86_64-pc-windows-msvc` zip with fixed entry timestamps.
+- `assets` checks that a tag matches the `rust/Cargo.toml` version and writes
+  `SHA256SUMS` in the same order as `build-release.ps1 -ChecksumsOnly`. It
+  uploads the four files as the `release-assets` workflow artifact.
+- `publish` runs only for a tag. It runs on a GitHub-hosted runner so that the
+  `contents: write` token never reaches a shared runner. If the release exists,
+  it uploads the four files and refuses to replace an asset that is already
+  attached. Otherwise it creates a draft release with them.
+
+To release, push the tag. The workflow builds, tests and packages, then
+publishes. Review the draft, add the notes from `docs/release-notes/`, and
+publish it.
+
+```sh
+git tag -a v0.2.0 -m "TauDEM-fast v0.2.0"
+git push origin v0.2.0
+```
+
+For a dry run, start the workflow manually and leave `upload` off. It builds
+from the selected branch and keeps the assets only as the `release-assets`
+artifact. A pull request that changes `scripts/release/` or the workflow runs
+the same dry run. Pull requests from forks never run on the self-hosted
+runners.
+
+```sh
+gh workflow run release.yml --ref main
+gh run download <run-id> --name release-assets
+```
+
+To attach assets to an existing tag that has none yet, run the workflow on the
+tag with `upload` on (`gh workflow run release.yml --ref v0.2.0 -f upload=true`).
+
+`ci.yml` runs `cargo fmt --check`, `cargo clippy -D warnings` and
+`cargo test --release` on both runner types for each pull request and push to
+`main`.
+
+Then smoke test the unpacked binaries as described below before announcing
+the release.
+
+## Fallback: manual build
+
+Use this path if the CLB runners are unavailable. During v0.1.0 preparation
+the repository had no self-hosted runners, so v0.1.0 was built this way. Build
+the release on the Windows workstation and on CLB Slurm. Both scripts build and
+test the same clean, committed source using Rust 1.99.1 and `Cargo.lock`.
+Record the commit and toolchain with the build evidence. Each binary archive
+also contains `SOURCE.txt` with its revision.
+
+### Windows x64
 
 Use PowerShell 7.4 or later with rustup, Git, and the Visual Studio C++
 Build Tools and Windows SDK available. The script uses the MSVC target and
@@ -18,7 +71,7 @@ rustup target add --toolchain 1.99.1 x86_64-pc-windows-msvc
 ./scripts/release/build-release.ps1 -OutputDir ./dist
 ```
 
-## Linux x64 on Slurm
+### Linux x64 on Slurm
 
 Use a clean checkout of the same revision on job scratch. The build environment
 needs rustup, Git, a host C toolchain, GNU tar and gzip, and binutils `readelf`.
@@ -71,9 +124,9 @@ directory. The expected files are `filled_dem.tif`, `flow_direction.tif`,
 `qa.json`. Keep optional receipt and profile JSON outside the comparison
 directories because they record run-specific provenance and timings.
 
-## Assemble release assets
+## Assemble release assets manually
 
-Copy the Windows archive, Linux archive, and corresponding-source archive
+The release workflow does this step itself. On the manual path, copy the Windows archive, Linux archive, and corresponding-source archive
 into one directory. Use the Windows script to assemble the checksum file.
 
 ```powershell
@@ -115,6 +168,17 @@ The Rust manifest declares a minimum of 1.94. The packaging recipe uses 1.99.1.
 | `serde_json` | 1.0.154 | 1.0.154 | The 2026-10-11 release supports `preserve_order` in `no_std` builds. [Release notes](https://github.com/serde-rs/json/releases/tag/v1.0.154) |
 | `windows-sys` | 0.61.2 | 0.61.2 within the declared range. 0.101.0 is newer. | The 2026-11-30 release regenerates raw bindings and updates linking. Retain the pinned Windows APIs for the release. [Version history](https://docs.rs/crate/windows-sys/0.61.2) · [Version 101 notes](https://github.com/microsoft/windows-rs/releases/tag/101) |
 | `terrio` | 0.10.0, CLB fork revision in `Cargo.lock` | 0.11.0 upstream | The 2026-12-01 upstream release improves LZW decoding and hardens readers. CLB fork PR #52 supplies the COG-writer changes used in the benchmark. Use the fork-main merge pin for this release. Evaluate any later upstream move with the full parity suite. [Upstream release](https://github.com/opengeos/terrio/releases/tag/v0.11.0) · [Fork PR #52](https://github.com/CLB-Engineering-Corporation/terrio/pull/52) |
+
+CI tooling, checked on 2026-12-02 against the official release pages. The
+workflows pin actions by commit.
+
+| Tool | Pinned | Latest checked | Findings |
+|---|---|---|---|
+| `actions/checkout` | v7.0.1 (`3d3c42e`) | v7.0.1 | v7 blocks fork checkouts for `pull_request_target` and `workflow_run`. v7.0.1 escapes values passed to `--unset`. [Release](https://github.com/actions/checkout/releases/tag/v7.0.1) |
+| `actions/upload-artifact` | v7.0.2 (`cf430e0`) | v7.0.2 | v7 is ESM and adds unzipped single-file uploads. v7.0.2 retries HTTP 429 responses. [Release](https://github.com/actions/upload-artifact/releases/tag/v7.0.2) |
+| `actions/download-artifact` | v8.0.2 (`9000827`) | v8.0.2 | v8 fails on hash mismatches by default. v8.0.2 retries HTTP 429 responses. [Release](https://github.com/actions/download-artifact/releases/tag/v8.0.2) |
+| PowerShell (fallback download) | 7.7.0, SHA-256 checked | 7.7.0 | The CLB Windows template already ships 7.7.0. [Release](https://github.com/PowerShell/PowerShell/releases/tag/v7.7.0) |
+| Rust | 1.99.1 | 1.100.1 | The release scripts pin 1.99.1. CI uses the same toolchain so lints and tests match the release build. Move both together. [Releases](https://github.com/rust-lang/rust/releases) |
 
 Run `cargo tree --manifest-path rust/Cargo.toml --locked --target all --format
 '{p} {l}'` to reproduce the license inventory. The manual review found

@@ -1,0 +1,88 @@
+name: ci
+
+# Rust CI for taudem-fast (rust/). Every job runs on CLB self-hosted runners; nothing
+# here uses a GitHub-hosted runner and there is no macOS job. Pull requests from forks do
+# not run (the job-level `if`); a maintainer re-runs them from a branch in this repository.
+# Tests use only the synthetic fixtures in rust/tests; no LiDAR or DEM downloads.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Same toolchain as scripts/release/build-release.{sh,ps1}. RUSTUP_TOOLCHAIN selects it
+  # for this job only, without changing the runner's rustup default.
+  RUSTUP_TOOLCHAIN: "1.99.1"
+  MANIFEST: rust/Cargo.toml
+
+jobs:
+  rust:
+    name: ${{ matrix.os }} / fmt, clippy, test
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: [self-hosted, Linux, X64, clb-ci-linux, slurm]
+          - os: windows
+            runner: [self-hosted, Windows, X64, clb-ci-windows]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The CLB Windows image's machine-wide rustup home (C:/rust/rustup) can hold a partial toolchain
+      # directory that rustup cannot install over (os error 145). Use a job-private
+      # RUSTUP_HOME there; Cargo's download cache stays shared.
+      - name: Private rustup home (Windows)
+        if: runner.os == 'Windows'
+        run: echo "RUSTUP_HOME=$(cygpath -w "$RUNNER_TEMP/rustup")" >> "$GITHUB_ENV"
+
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+
+      # The CLB Windows image has rustup but no cargo/rustc proxies on PATH. Copies of
+      # rustup.exe named after the tools act as proxies and honour RUSTUP_TOOLCHAIN.
+      - name: Rustup proxies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          proxies="$RUNNER_TEMP/rustup-proxies"
+          mkdir -p "$proxies"
+          for tool in cargo rustc cargo-fmt rustfmt cargo-clippy clippy-driver; do
+            cp "$(command -v rustup)" "$proxies/$tool.exe"
+          done
+          cygpath -w "$proxies" >> "$GITHUB_PATH"
+
+      - name: Toolchain versions
+        run: |
+          rustc --version --verbose
+          cargo --version
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: cargo fmt --check
+        run: cargo fmt --manifest-path "$MANIFEST" --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --manifest-path "$MANIFEST" --locked --all-targets -- -D warnings
+
+      # Release profile, as the release scripts test: the tile-store stress test moves
+      # 768 MiB through a 64 MiB budget and is slow unoptimized.
+      - name: cargo test
+        run: cargo test --manifest-path "$MANIFEST" --locked --release
