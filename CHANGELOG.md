@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fix `streamnet` DBF numbers on Windows that differed from TauDEM 5.3.7 by
+  one unit in the last decimal (#6). 5.3.7 writes the DBF through GDAL 2.1,
+  whose MSVCR120 runtime rounds to 17 significant digits before rounding to
+  the field's decimals, so a value just below a decimal tie rounds up (Logan,
+  threshold 200: 3 of 3,592 `Slope` values). taudem-fast now reproduces that
+  runtime's arithmetic for every DBF real field, including how it rounds
+  values exactly halfway between two 17-digit decimals.
+  `bench/msvcr120_fixture.py` checks the formatter against the DLL. `tree.dat`
+  and `coord.dat` keep their existing format, and output on other platforms
+  is unchanged.
 - Publish PyPI wheels: `pip install taudem-fast` installs the release
   executable for Windows x64 and Linux x86_64, and the `taudem_fast` Python
   package locates it (`find_taudem_fast_bin()`). The 0.1.1 wheels wrap the

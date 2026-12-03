@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! TauDEM StreamNet on a sparse D8 graph, with virtual MPI row strips.
 
+mod msvcr120;
 mod ranks;
 mod writers;
 
