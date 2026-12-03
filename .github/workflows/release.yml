@@ -78,6 +78,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The CLB Windows image's machine-wide rustup home (C:/rust/rustup) can hold a partial toolchain
+      # directory that rustup cannot install over (os error 145). Use a job-private
+      # RUSTUP_HOME; Cargo's download cache stays shared.
+      - name: Private rustup home
+        run: echo "RUSTUP_HOME=$(cygpath -w "$RUNNER_TEMP/rustup")" >> "$GITHUB_ENV"
+
       - name: Rust toolchain
         run: |
           rustup toolchain install 1.99.1 --profile minimal
