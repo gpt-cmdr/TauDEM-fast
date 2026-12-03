@@ -40,8 +40,10 @@ Read the skill that matches the task before acting:
   validate taudem-fast outputs against C++ TauDEM, from a one-DEM spot check
   to the full TauDEM-Test-Data parity run, and report the evidence.
 
-The same skills ship in ras-commander (`.claude/skills/taudem-fast/`) for
-agents working through `RasTauDem`; keep the two in step when behavior changes.
+Both skills are canonical here. ras-commander ships identical copies in
+`.claude/skills/taudem-fast/` and `.claude/skills/taudem-fast-validation/`
+(and in its published agent plugin) for agents working through `RasTauDem`.
+When behavior changes, update the skill here first and copy it there.
 
 ## Rules that protect correctness
 

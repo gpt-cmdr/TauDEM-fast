@@ -9,6 +9,9 @@ security_review: internal
 
 # Validating taudem-fast against C++ TauDEM
 
+> Canonical source: [gpt-cmdr/TauDEM-fast](https://github.com/gpt-cmdr/TauDEM-fast/blob/main/.claude/skills/taudem-fast-validation/SKILL.md).
+> ras-commander ships an identical copy; change the canonical file first, then copy it.
+
 C++ TauDEM is the specification. "Equivalent" means identical raster samples
 and nodata masks (not identical file bytes), byte-identical StreamNet text
 products, and the same stream links, attributes and feature order. Never call

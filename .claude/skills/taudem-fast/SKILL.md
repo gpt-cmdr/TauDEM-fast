@@ -9,6 +9,9 @@ security_review: internal
 
 # taudem-fast
 
+> Canonical source: [gpt-cmdr/TauDEM-fast](https://github.com/gpt-cmdr/TauDEM-fast/blob/main/.claude/skills/taudem-fast/SKILL.md).
+> ras-commander ships an identical copy; change the canonical file first, then copy it.
+
 taudem-fast is a GPL-3.0 Rust port of [TauDEM](https://github.com/dtarb/TauDEM)
 (repository: [gpt-cmdr/TauDEM-fast](https://github.com/gpt-cmdr/TauDEM-fast)).
 It gives the same results as C++ TauDEM for the tools it ports, runs each tool
