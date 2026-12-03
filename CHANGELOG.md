@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Publish PyPI wheels: `pip install taudem-fast` installs the release
+  executable for Windows x64 and Linux x86_64, and the `taudem_fast` Python
+  package locates it (`find_taudem_fast_bin()`). The 0.1.1 wheels wrap the
+  v0.1.1 release executables unchanged. `scripts/release/build-wheels.py`
+  builds them from verified release assets.
+- Add the TauDEM-fast logo and link-preview card (`docs/assets/`).
+
 ## v0.1.1
 
 Release engineering only. The engine, command-line interface and outputs are

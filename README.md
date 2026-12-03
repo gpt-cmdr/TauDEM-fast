@@ -1,5 +1,7 @@
 # TauDEM-fast
 
+<p align="center"><img src="docs/assets/taudem-fast_logo.svg" alt="TauDEM-fast logo" width="420"></p>
+
 TauDEM-fast is the Rust engine in this TauDEM fork. It fills depressions, routes
 flow, accumulates contributing area, and delineates stream networks and catchments
 from GeoTIFF DEMs. The engine runs in one process and uses Rust threads. It does
@@ -7,7 +9,20 @@ not require an MPI runtime, GDAL, or Python.
 
 ## Install or build
 
-Download the Windows x64 ZIP or Linux x64 tarball and `SHA256SUMS` from
+On Windows x64 or Linux x86_64, install from PyPI:
+
+```sh
+pip install taudem-fast
+taudem-fast --version
+```
+
+The wheel contains the same executable as the GitHub release. From Python,
+`taudem_fast.find_taudem_fast_bin()` returns its path without relying on `PATH`.
+[ras-commander](https://pypi.org/project/ras-commander/) and
+[hms-commander](https://pypi.org/project/hms-commander/) install it and use it
+by default.
+
+Or download the Windows x64 ZIP or Linux x64 tarball and `SHA256SUMS` from
 [GitHub Releases](https://github.com/gpt-cmdr/TauDEM-fast/releases). Verify the
 archive with `Get-FileHash -Algorithm SHA256 <archive>` (PowerShell) or
 `sha256sum -c SHA256SUMS --ignore-missing` (Linux). Extract it, put the directory

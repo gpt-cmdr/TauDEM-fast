@@ -50,6 +50,24 @@ tag with `upload` on (`gh workflow run release.yml --ref v0.2.0 -f upload=true`)
 Then smoke test the unpacked binaries as described below before announcing
 the release.
 
+## PyPI wheels
+
+After the GitHub release is published, wrap its verified assets into wheels
+and upload them. Nothing is recompiled, so PyPI carries the release bytes.
+
+```sh
+gh release download vX.Y.Z -R gpt-cmdr/TauDEM-fast -D assets
+python -I scripts/release/build-wheels.py assets wheels
+python -m twine check --strict wheels/*
+python -m twine upload wheels/*
+```
+
+The script checks `SHA256SUMS`, reads the version from `rust/Cargo.toml`, and
+writes a `win_amd64` wheel and a Linux wheel tagged
+`manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64` (the musl
+executable is static). There is no sdist. Install each wheel in a clean
+environment and run `python -m taudem_fast --version` before announcing.
+
 ## Fallback: manual build
 
 Use this path if the CLB runners are unavailable. During v0.1.0 preparation
