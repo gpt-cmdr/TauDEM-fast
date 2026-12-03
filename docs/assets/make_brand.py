@@ -103,46 +103,52 @@ def social() -> str:
 """
 
 
-CASES = [  # whole-step seconds on CLB Slurm, fim-commander #694 qualification (Slurm job 79328)
-    ("Middle Guadalupe · D8", 7275.0, 85.7),
-    ("Upper Guadalupe · D8", 153.6, 14.1),
-    ("Upper Guadalupe · D-infinity", 135.3, 30.5),
+CASES = [  # bench/results/clb-t3-real-lidar-2026-11.md: PitRemove -> D8FlowDir -> AreaD8 with writes,
+    # one 6-core machine, best C++ MPI rank count (1/4/6) vs best taudem-fast configuration.
+    # The speedup labels are the report's own (computed from unrounded times).
+    ("Spring Creek, IL", "56 M cells", 279.7, 2.53, "111×"),
+    ("HEC-RAS 7.0 example terrain mosaic", "83 M cells", 1035.9, 4.60, "225×"),
+    ("Muncie, IN (HEC-RAS example)", "36 M cells, 73% flat", 1951.2, 1.85, "1,054×"),
+    ("Lake Maurepas, LA (FEMA eBFE)", "608 M cells", 10798.0, 31.38, "> 344×"),
 ]
 
 
 def fmt_s(s: float) -> str:
     if s >= 3600:
-        return f"{s / 3600:.1f} h ({s:,.0f} s)"
-    return f"{s:,.0f} s" if s >= 100 else f"{s:.1f} s"
+        return f"{s / 3600:.1f} h"
+    if s >= 100:
+        return f"{s:,.0f} s"
+    return f"{s:.1f} s"
 
 
 def chart() -> str:
-    """Per-basin time, each row scaled to its own C++ time (bars share no axis across rows)."""
+    """Per-terrain time, each row scaled to its own C++ time (bars share no axis across rows)."""
     x0, x1 = 120, 1080
     width = x1 - x0
+    font = 'font-family="Arial, sans-serif"'
     rows = []
-    for i, (name, cpp, fast) in enumerate(CASES):
-        y = 214 + i * 128
+    for i, (name, note, cpp, fast, speed) in enumerate(CASES):
+        y = 214 + i * 92
         wf = max(width * fast / cpp, 6)
-        speed = cpp / fast
+        cpp_label = f"C++ TauDEM  stopped at the {fmt_s(cpp)} cap" if speed.startswith(">") else f"C++ TauDEM  {fmt_s(cpp)}"
         rows.append(f"""
-  <text x="{x0}" y="{y - 14}" font-family="Arial, sans-serif" font-size="26" font-weight="bold" fill="{CREAM}">{name}</text>
-  <text x="{x1}" y="{y - 14}" font-family="Arial, sans-serif" font-size="26" font-weight="bold" text-anchor="end" fill="{CREAM}">{speed:.0f}× faster</text>
-  <rect x="{x0}" y="{y}" width="{width}" height="30" rx="4" fill="{CPP}"/>
-  <text x="{x0 + 14}" y="{y + 22}" font-family="Arial, sans-serif" font-size="19" fill="#FFFFFF">C++ TauDEM  {fmt_s(cpp)}</text>
-  <rect x="{x0}" y="{y + 34}" width="{wf:.1f}" height="30" rx="4" fill="{RUST}"/>
-  <text x="{x0 + wf + 12:.1f}" y="{y + 56}" font-family="Arial, sans-serif" font-size="19" fill="{CREAM}">taudem-fast  {fmt_s(fast)}</text>""")
+  <text x="{x0}" y="{y - 10}" {font} font-size="22" font-weight="bold" fill="{CREAM}">{name}<tspan font-weight="normal" font-size="17" fill="{LIGHT_GREEN}">   {note}</tspan></text>
+  <text x="{x1}" y="{y - 10}" {font} font-size="22" font-weight="bold" text-anchor="end" fill="{CREAM}">{speed} faster</text>
+  <rect x="{x0}" y="{y}" width="{width}" height="24" rx="4" fill="{CPP}"/>
+  <text x="{x0 + 12}" y="{y + 18}" {font} font-size="16" fill="#FFFFFF">{cpp_label}</text>
+  <rect x="{x0}" y="{y + 28}" width="{wf:.1f}" height="24" rx="4" fill="{RUST}"/>
+  <text x="{x0 + wf + 10:.1f}" y="{y + 46}" {font} font-size="16" fill="{CREAM}">taudem-fast  {fmt_s(fast)}</text>""")
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 627" width="1200" height="627">
   {DEFS}
   <rect width="1200" height="627" fill="url(#bg)"/>
   <rect width="1200" height="627" fill="url(#circuit)" opacity="0.12"/>
-  <rect x="80" y="36" width="1040" height="560" rx="14" fill="{NAVY}" fill-opacity="0.82" stroke="{GREEN}" stroke-opacity="0.5"/>
-  <text x="{x0}" y="96" font-family="Arial, sans-serif" font-size="38" font-weight="bold" fill="{CREAM}">Same watersheds, a fraction of the time</text>
-  <text x="{x0}" y="132" font-family="Arial, sans-serif" font-size="20" fill="{LIGHT_GREEN}">Whole delineation step on real lidar DEMs, CLB Slurm cluster. Each row is scaled to its C++ time.</text>
-  <rect x="{x0}" y="150" width="16" height="16" rx="3" fill="{CPP}"/><text x="{x0 + 24}" y="164" font-family="Arial, sans-serif" font-size="17" fill="{CREAM}">C++ TauDEM</text>
-  <rect x="{x0 + 160}" y="150" width="16" height="16" rx="3" fill="{RUST}"/><text x="{x0 + 184}" y="164" font-family="Arial, sans-serif" font-size="17" fill="{CREAM}">taudem-fast (Rust)</text>
+  <rect x="80" y="30" width="1040" height="572" rx="14" fill="{NAVY}" fill-opacity="0.82" stroke="{GREEN}" stroke-opacity="0.5"/>
+  <text x="{x0}" y="86" {font} font-size="36" font-weight="bold" fill="{CREAM}">Same terrain, a fraction of the time</text>
+  <text x="{x0}" y="118" {font} font-size="18" fill="{LIGHT_GREEN}">Fill, flow direction and flow accumulation on real lidar terrains. Each row is scaled to its C++ time.</text>
+  <rect x="{x0}" y="136" width="16" height="16" rx="3" fill="{CPP}"/><text x="{x0 + 24}" y="150" {font} font-size="16" fill="{CREAM}">C++ TauDEM 5 (best of 1, 4, 6 MPI ranks)</text>
+  <rect x="{x0 + 360}" y="136" width="16" height="16" rx="3" fill="{RUST}"/><text x="{x0 + 384}" y="150" {font} font-size="16" fill="{CREAM}">taudem-fast (Rust, 6 threads)</text>
   {''.join(rows)}
-  <text x="{x1}" y="572" font-family="Arial, sans-serif" font-size="16" text-anchor="end" fill="{LIGHT_GREEN}">Link IDs identical · catchment areas within 1e-14 · github.com/gpt-cmdr/TauDEM-fast</text>
+  <text x="{x1}" y="586" {font} font-size="15" text-anchor="end" fill="{LIGHT_GREEN}">Same 6-core Intel i9-11900 machine, outputs written · github.com/gpt-cmdr/TauDEM-fast/tree/main/bench/results</text>
 </svg>
 """
 
