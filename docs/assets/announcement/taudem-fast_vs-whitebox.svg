@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 627" width="1200" height="627">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05386B"/><stop offset="100%" stop-color="#0B93C7"/>
+    </linearGradient>
+    <pattern id="circuit" patternUnits="userSpaceOnUse" width="50" height="50" patternTransform="rotate(45)">
+      <path d="M10,0 L10,50 M0,10 L50,10 M20,20 L30,20 L30,30 M40,10 L40,40 L30,40" fill="none" stroke="#5CDB95" stroke-width="0.5" stroke-opacity="0.3"/>
+    </pattern>
+    <clipPath id="disc"><circle cx="225" cy="150" r="98"/></clipPath>
+  </defs>
+  <rect width="1200" height="627" fill="url(#bg)"/>
+  <rect width="1200" height="627" fill="url(#circuit)" opacity="0.12"/>
+  <rect x="80" y="30" width="1040" height="572" rx="14" fill="#05386B" fill-opacity="0.82" stroke="#5CDB95" stroke-opacity="0.5"/>
+  <text x="120" y="84" font-family="Arial, sans-serif" font-size="34" font-weight="bold" fill="#EDF5E1">Faster than WhiteboxTools, and still TauDEM's answer</text>
+  <text x="120" y="114" font-family="Arial, sans-serif" font-size="17" fill="#8EE4AF">Fill, flow direction and flow accumulation. Each row is scaled to its WhiteboxTools time.</text>
+  <rect x="120" y="130" width="16" height="16" rx="3" fill="#9085E9"/><text x="144" y="144" font-family="Arial, sans-serif" font-size="16" fill="#EDF5E1">WhiteboxTools 2.4 (FillDepressions, D8Pointer, D8FlowAccumulation)</text>
+  <rect x="710" y="130" width="16" height="16" rx="3" fill="#E5652E"/><text x="734" y="144" font-family="Arial, sans-serif" font-size="16" fill="#EDF5E1">taudem-fast 0.1.1, 8 threads</text>
+  
+  <text x="120" y="196" font-family="Arial, sans-serif" font-size="21" font-weight="bold" fill="#EDF5E1">Spring Creek, IL<tspan font-weight="normal" font-size="16" fill="#8EE4AF">   56 M cells · 90% of TauDEM streams within 3 cells</tspan></text>
+  <text x="1080" y="196" font-family="Arial, sans-serif" font-size="21" font-weight="bold" text-anchor="end" fill="#EDF5E1">3.6× faster</text>
+  <rect x="120" y="206" width="960" height="22" rx="4" fill="#9085E9"/>
+  <text x="132" y="222" font-family="Arial, sans-serif" font-size="15" fill="#FFFFFF">WhiteboxTools  7.5 s</text>
+  <rect x="120" y="232" width="267.0" height="22" rx="4" fill="#E5652E"/>
+  <text x="397.0" y="248" font-family="Arial, sans-serif" font-size="15" fill="#EDF5E1">taudem-fast  2.1 s</text>
+  <text x="120" y="280" font-family="Arial, sans-serif" font-size="21" font-weight="bold" fill="#EDF5E1">HEC-RAS 7.0 example terrain mosaic<tspan font-weight="normal" font-size="16" fill="#8EE4AF">   83 M cells · 87% of TauDEM streams within 3 cells</tspan></text>
+  <text x="1080" y="280" font-family="Arial, sans-serif" font-size="21" font-weight="bold" text-anchor="end" fill="#EDF5E1">4.7× faster</text>
+  <rect x="120" y="290" width="960" height="22" rx="4" fill="#9085E9"/>
+  <text x="132" y="306" font-family="Arial, sans-serif" font-size="15" fill="#FFFFFF">WhiteboxTools  18.3 s</text>
+  <rect x="120" y="316" width="204.0" height="22" rx="4" fill="#E5652E"/>
+  <text x="334.0" y="332" font-family="Arial, sans-serif" font-size="15" fill="#EDF5E1">taudem-fast  3.9 s</text>
+  <text x="120" y="364" font-family="Arial, sans-serif" font-size="21" font-weight="bold" fill="#EDF5E1">Muncie, IN (HEC-RAS example)<tspan font-weight="normal" font-size="16" fill="#8EE4AF">   36 M cells, 73% flat · 36% of TauDEM streams within 3 cells</tspan></text>
+  <text x="1080" y="364" font-family="Arial, sans-serif" font-size="21" font-weight="bold" text-anchor="end" fill="#EDF5E1">9.9× faster</text>
+  <rect x="120" y="374" width="960" height="22" rx="4" fill="#9085E9"/>
+  <text x="132" y="390" font-family="Arial, sans-serif" font-size="15" fill="#FFFFFF">WhiteboxTools  17.5 s</text>
+  <rect x="120" y="400" width="97.3" height="22" rx="4" fill="#E5652E"/>
+  <text x="227.3" y="416" font-family="Arial, sans-serif" font-size="15" fill="#EDF5E1">taudem-fast  1.8 s</text>
+  <text x="120" y="448" font-family="Arial, sans-serif" font-size="21" font-weight="bold" fill="#EDF5E1">Lake Maurepas, LA (FEMA eBFE)<tspan font-weight="normal" font-size="16" fill="#8EE4AF">   608 M cells · 58% of TauDEM streams within 3 cells</tspan></text>
+  <text x="1080" y="448" font-family="Arial, sans-serif" font-size="21" font-weight="bold" text-anchor="end" fill="#EDF5E1">10.5× faster</text>
+  <rect x="120" y="458" width="960" height="22" rx="4" fill="#9085E9"/>
+  <text x="132" y="474" font-family="Arial, sans-serif" font-size="15" fill="#FFFFFF">WhiteboxTools  370 s</text>
+  <rect x="120" y="484" width="91.4" height="22" rx="4" fill="#E5652E"/>
+  <text x="221.4" y="500" font-family="Arial, sans-serif" font-size="15" fill="#EDF5E1">taudem-fast  35.2 s</text>
+  <text x="120" y="548" font-family="Arial, sans-serif" font-size="17" fill="#EDF5E1">taudem-fast matches C++ TauDEM on every cell. WhiteboxTools fills edges, routes flats and breaks ties differently.</text>
+  <text x="1080" y="582" font-family="Arial, sans-serif" font-size="14" text-anchor="end" fill="#8EE4AF">One 8-core Intel i9-11900KF workstation, outputs written · github.com/gpt-cmdr/TauDEM-fast/tree/main/bench/results</text>
+</svg>

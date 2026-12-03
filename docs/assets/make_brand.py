@@ -153,6 +153,49 @@ def chart() -> str:
 """
 
 
+WBT = "#9085E9"  # violet; validated against NAVY and RUST with the dataviz palette checks
+
+WBT_CASES = [  # bench/results/whitebox-2026-12.md: medians on one 8-core workstation.
+    # (name, cells, WhiteboxTools s, taudem-fast s, speedup, TauDEM stream cells within 3 cells of a WBT stream)
+    ("Spring Creek, IL", "56 M cells", 7.48, 2.08, "3.6×", "90%"),
+    ("HEC-RAS 7.0 example terrain mosaic", "83 M cells", 18.26, 3.88, "4.7×", "87%"),
+    ("Muncie, IN (HEC-RAS example)", "36 M cells, 73% flat", 17.47, 1.77, "9.9×", "36%"),
+    ("Lake Maurepas, LA (FEMA eBFE)", "608 M cells", 370.11, 35.24, "10.5×", "58%"),
+]
+
+
+def whitebox_card() -> str:
+    """taudem-fast vs WhiteboxTools: time per terrain (each row scaled to its WhiteboxTools time)."""
+    x0, x1 = 120, 1080
+    width = x1 - x0
+    font = 'font-family="Arial, sans-serif"'
+    rows = []
+    for i, (name, note, wbt, fast, speed, near) in enumerate(WBT_CASES):
+        y = 206 + i * 84
+        wf = max(width * fast / wbt, 6)
+        rows.append(f"""
+  <text x="{x0}" y="{y - 10}" {font} font-size="21" font-weight="bold" fill="{CREAM}">{name}<tspan font-weight="normal" font-size="16" fill="{LIGHT_GREEN}">   {note} · {near} of TauDEM streams within 3 cells</tspan></text>
+  <text x="{x1}" y="{y - 10}" {font} font-size="21" font-weight="bold" text-anchor="end" fill="{CREAM}">{speed} faster</text>
+  <rect x="{x0}" y="{y}" width="{width}" height="22" rx="4" fill="{WBT}"/>
+  <text x="{x0 + 12}" y="{y + 16}" {font} font-size="15" fill="#FFFFFF">WhiteboxTools  {fmt_s(wbt)}</text>
+  <rect x="{x0}" y="{y + 26}" width="{wf:.1f}" height="22" rx="4" fill="{RUST}"/>
+  <text x="{x0 + wf + 10:.1f}" y="{y + 42}" {font} font-size="15" fill="{CREAM}">taudem-fast  {fmt_s(fast)}</text>""")
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 627" width="1200" height="627">
+  {DEFS}
+  <rect width="1200" height="627" fill="url(#bg)"/>
+  <rect width="1200" height="627" fill="url(#circuit)" opacity="0.12"/>
+  <rect x="80" y="30" width="1040" height="572" rx="14" fill="{NAVY}" fill-opacity="0.82" stroke="{GREEN}" stroke-opacity="0.5"/>
+  <text x="{x0}" y="84" {font} font-size="34" font-weight="bold" fill="{CREAM}">Faster than WhiteboxTools, and still TauDEM's answer</text>
+  <text x="{x0}" y="114" {font} font-size="17" fill="{LIGHT_GREEN}">Fill, flow direction and flow accumulation. Each row is scaled to its WhiteboxTools time.</text>
+  <rect x="{x0}" y="130" width="16" height="16" rx="3" fill="{WBT}"/><text x="{x0 + 24}" y="144" {font} font-size="16" fill="{CREAM}">WhiteboxTools 2.4 (FillDepressions, D8Pointer, D8FlowAccumulation)</text>
+  <rect x="{x0 + 590}" y="130" width="16" height="16" rx="3" fill="{RUST}"/><text x="{x0 + 614}" y="144" {font} font-size="16" fill="{CREAM}">taudem-fast 0.1.1, 8 threads</text>
+  {''.join(rows)}
+  <text x="{x0}" y="548" {font} font-size="17" fill="{CREAM}">taudem-fast matches C++ TauDEM on every cell. WhiteboxTools fills edges, routes flats and breaks ties differently.</text>
+  <text x="{x1}" y="582" {font} font-size="14" text-anchor="end" fill="{LIGHT_GREEN}">One 8-core Intel i9-11900KF workstation, outputs written · github.com/gpt-cmdr/TauDEM-fast/tree/main/bench/results</text>
+</svg>
+"""
+
+
 def install_card() -> str:
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 627" width="1200" height="627">
   {DEFS}
@@ -195,4 +238,5 @@ if __name__ == "__main__":
     write("taudem-fast_social", social())
     write("announcement/taudem-fast_benchmarks", chart())
     write("announcement/taudem-fast_default-install", install_card())
+    write("announcement/taudem-fast_vs-whitebox", whitebox_card())
     print("ok")
