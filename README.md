@@ -147,12 +147,12 @@ thread counts. [Full thread-scaling report](bench/results/2026-12-04-thread-scal
 - **Typical thread setting:** `RAYON_NUM_THREADS=6` is typically the best
   single-job balance of speed and parallel efficiency on 8+ core hosts
   (`88%–91%` of 8-thread fused-pipeline speed and `86%–99%` of 8-thread
-  standalone per-tool speed on `36 M–608 M` terrains). As a practical heuristic
-  (concurrent batches were not directly benchmarked, and small-DEM efficiency
-  is lower — e.g., `41%` at `4T` on `1.6 M` Logan), `RAYON_NUM_THREADS=4` is
-  typically preferred for concurrent multi-terrain batches or `< 5 M`-cell
-  DEMs. This guidance is typical rather than universal and varies with DEM
-  size, flat fraction, core count, and job concurrency.
+  standalone per-tool speed on `36 M–608 M` terrains). As practical guidance
+  (concurrent batches were not directly benchmarked, and only one benchmarked
+  DEM was under `5 M` cells — `1.6 M` Logan, at `41%` efficiency at `4T`),
+  `RAYON_NUM_THREADS=4` is typically preferred for concurrent multi-terrain
+  batches or `< 5 M`-cell DEMs. This guidance is typical rather than universal
+  and varies with DEM size, flat fraction, core count, and job concurrency.
 
 Against [WhiteboxTools](bench/results/whitebox-2026-12.md), on one 8-core
 workstation, the same chain ran 3.6 to 10.5 times faster with 2 to 4 times less
