@@ -62,9 +62,7 @@ first and copy it to both.
 - **Known differences are documented, not tolerated ad hoc.** The accepted
   ones are listed in the validation skill (sign of zero on flat D8 slopes
   under C++ MPI, the DBF end-of-file byte, CRS text without a semantic change,
-  `--exact-area` rounding above 2^24 cells). One known open defect is listed
-  there too: shapefile DBF float fields can differ by 1e-12 on exact decimal
-  ties. Anything else is a defect.
+  `--exact-area` rounding above 2^24 cells). Anything else is a defect.
 - **Rank emulation is part of the contract.** C++ StreamNet's link numbering
   and record order depend on the MPI rank count. `--emulate-ranks N`
   reproduces an `mpiexec -n N` run; keep that behavior when touching
