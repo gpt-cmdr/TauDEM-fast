@@ -1,15 +1,22 @@
 [package]
 name = "taudem-fast"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.94"
 license = "GPL-3.0-only"
+authors = ["William M. Katzenmeyer"]
+description = "Fast single-process Rust port of TauDEM by David Tarboton, Utah State University"
+repository = "https://github.com/gpt-cmdr/TauDEM-fast"
+homepage = "https://github.com/gpt-cmdr/TauDEM-fast"
+readme = "README.md"
+keywords = ["taudem", "hydrology", "dem", "watershed", "gis"]
+categories = ["science::geo", "command-line-utilities"]
 
 [dependencies]
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode"] }
 rayon = "1.12"
 serde_json = "1"
-terrio = { git = "https://github.com/CLB-Engineering-Corporation/terrio", rev = "a2bc99859cba4d97d5412a7c4485eabfda5ab3a4", default-features = false, features = ["geotiff", "parquet"] }
+terrio = { package = "taudem-fast-terrio", version = "0.10.1", default-features = false, features = ["geotiff", "parquet"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

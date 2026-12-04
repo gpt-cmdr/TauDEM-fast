@@ -15,7 +15,7 @@ import sysconfig
 
 __all__ = ["find_taudem_fast_bin", "__version__"]
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 _EXE = "taudem-fast" + (sysconfig.get_config_var("EXE") or (".exe" if os.name == "nt" else ""))
 

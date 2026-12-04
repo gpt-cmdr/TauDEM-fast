@@ -86,3 +86,7 @@ jobs:
       # 768 MiB through a 64 MiB budget and is slow unoptimized.
       - name: cargo test
         run: cargo test --manifest-path "$MANIFEST" --locked --release
+
+      - name: cargo publish --dry-run
+        if: matrix.os == 'linux'
+        run: cargo publish --dry-run --manifest-path "$MANIFEST" --locked
