@@ -310,7 +310,15 @@ one DEM and compares every output with the gates of `cog_compare.py` and
 ## Memory and threads
 
 Every stage runs on all `RAYON_NUM_THREADS` workers, and the results do not
-depend on the thread count. The in-memory pipeline peaks at
+depend on the thread count. On an 8+ core host, `RAYON_NUM_THREADS=6` is
+typically the best single-job balance of speed and efficiency (`88%–91%` of
+8-thread fused-pipeline speed at `65%–83%` parallel efficiency on `36 M–608 M`
+LiDAR terrains, with flat peak working set across `1–8` threads). For
+concurrent multi-terrain batches on shared machines or small (`< 5 M` cells)
+DEMs, `RAYON_NUM_THREADS=4` is typically preferred. These recommendations are
+typical, not universal — see
+[bench/results/2026-12-04-thread-scaling.md](../bench/results/2026-12-04-thread-scaling.md)
+for per-tool scaling across all seven ported commands. The in-memory pipeline peaks at
 about 9 to 10 bytes per cell, during flat routing: the filled grid (4),
 directions (1), both flat increment fields packed in one 32-bit word per cell
 (4), and the search frontiers. PitRemove holds the grid, 16-bit tile labels
