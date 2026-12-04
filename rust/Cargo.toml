@@ -11,6 +11,18 @@ homepage = "https://github.com/gpt-cmdr/TauDEM-fast"
 readme = "README.md"
 keywords = ["taudem", "hydrology", "dem", "watershed", "gis"]
 categories = ["science::geo", "command-line-utilities"]
+include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    "LICENSE",
+    "GPLv3license.txt",
+    "license.txt",
+    "README.md",
+    "src/**",
+    "tests/**",
+    "examples/**",
+]
 
 [dependencies]
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode"] }

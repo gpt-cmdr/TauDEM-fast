@@ -27,6 +27,13 @@ Rust 1.99.1 and `Cargo.lock`, from a clean checkout of the triggering commit:
   that version is not already on crates.io, waits for index propagation, and
   publishes `taudem-fast`. It can also be rerun on a tag via
   `gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish_crates=true`.
+- `pypi` runs on `ubuntu-latest` inside the `pypi` GitHub environment (keeping
+  `PYPI_API_TOKEN` off shared self-hosted runners). If `PYPI_API_TOKEN` is
+  unset, it skips cleanly without failing. When set, it wraps the verified
+  release archives via `scripts/release/build-wheels.py`, runs
+  `twine check --strict`, and uploads to PyPI (`--skip-existing`). It can be
+  rerun on a tag once the token is configured via
+  `gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish_pypi=true`.
 
 To release, push the tag. The workflow builds, tests and packages, then
 publishes. Review the draft, add the notes from `docs/release-notes/`, and
