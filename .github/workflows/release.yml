@@ -6,9 +6,13 @@ name: release
 #   taudem-fast-v<version>-x86_64-unknown-linux-musl.tar.gz (scripts/release/build-release.sh)
 #   taudem-fast-v<version>-source.tar.gz                    (scripts/release/build-release.sh)
 #   SHA256SUMS
-# A `v*` tag push builds and publishes. A manual run is a dry run unless `upload` is set;
-# it then also needs a tag ref. A pull request that changes the packaging runs the same
-# build as a dry run (never from forks). Publishing never replaces an asset that is already on a
+# A `v*` tag push builds, publishes the GitHub release assets, and (when
+# `CARGO_REGISTRY_TOKEN` is configured in the `crates-io` environment) publishes
+# the Rust crates to crates.io. A manual `workflow_dispatch` is a dry run unless
+# `upload` or `publish_crates` is set; passing `publish_crates=true` with
+# `upload=false` skips the binary builds and runs only the crates.io job.
+# A pull request that changes the packaging runs the binary build as a dry run
+# (never from forks). Publishing never replaces an asset that is already on a
 # release (no --clobber); a missing release is created as a draft.
 on:
   push:
@@ -19,8 +23,16 @@ on:
       - scripts/release/**
   workflow_dispatch:
     inputs:
+      tag:
+        description: Tag or ref to publish (defaults to the dispatched ref)
+        type: string
+        default: ""
       upload:
-        description: Upload the assets to the release for the selected tag (default is a dry run)
+        description: Upload release archives to the GitHub Release for the selected tag (default is a dry run)
+        type: boolean
+        default: false
+      publish_crates:
+        description: Publish Rust crates to crates.io via the crates-io environment
         type: boolean
         default: false
 
@@ -38,12 +50,15 @@ env:
 jobs:
   linux:
     name: linux / musl and source archives
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish_crates != true || inputs.upload == true)
     runs-on: [self-hosted, Linux, X64, clb-ci-linux, slurm]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       - name: Rust toolchain
@@ -67,7 +82,9 @@ jobs:
 
   windows:
     name: windows / msvc archive
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish_crates != true || inputs.upload == true)
     runs-on: [self-hosted, Windows, X64, clb-ci-windows]
     timeout-minutes: 90
     defaults:
@@ -76,6 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       # The CLB Windows image's machine-wide rustup home (C:/rust/rustup) can hold a partial toolchain
@@ -136,6 +154,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
           sparse-checkout: rust/Cargo.toml
           sparse-checkout-cone-mode: false
@@ -149,11 +168,12 @@ jobs:
         id: check
         env:
           REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          REF_NAME: ${{ inputs.tag || github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' rust/Cargo.toml)
-          if [[ $REF_TYPE == tag && $REF_NAME != "v$version" ]]; then
+          if [[ ($REF_TYPE == tag || -n "$INPUT_TAG") && $REF_NAME != "v$version" ]]; then
             echo "Tag $REF_NAME does not match rust/Cargo.toml version $version" >&2
             exit 1
           fi
@@ -185,7 +205,7 @@ jobs:
   publish:
     name: publish to GitHub release
     needs: assets
-    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.upload == true)
+    if: (github.ref_type == 'tag' || inputs.tag != '') && (github.event_name == 'push' || inputs.upload == true)
     # As in the other CLB-runner repositories, publishing stays GitHub-hosted: the
     # contents:write token never reaches a shared self-hosted runner, and hosted minutes
     # are free for this public repository. It only uploads the files built above.
@@ -203,7 +223,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           cd assets
@@ -221,3 +241,143 @@ jobs:
             gh release create "$TAG" --draft --verify-tag --title "TauDEM-fast $TAG" \
               --notes "Release notes: https://github.com/$GH_REPO/blob/$TAG/$notes" -- *
           fi
+
+  # Publishes Rust crates to crates.io in dependency order (`taudem-fast-terrio`,
+  # then `taudem-fast`) using the `crates-io` environment's CARGO_REGISTRY_TOKEN.
+  # Runs on ubuntu-latest so publish tokens never touch a shared self-hosted runner.
+  # Skips cleanly if CARGO_REGISTRY_TOKEN is unset; already-published crate versions
+  # are skipped idempotently, and transient 429 / index-propagation errors are retried.
+  crates:
+    name: publish crates to crates.io
+    needs: [publish]
+    if: >-
+      always() &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped') &&
+      (
+        (github.ref_type == 'tag' && github.event_name == 'push') ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_crates == true)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: crates-io
+    steps:
+      - name: Check CARGO_REGISTRY_TOKEN
+        id: token_check
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "CARGO_REGISTRY_TOKEN is not set in the crates-io environment; skipping crates.io publish."
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token_check.outputs.has_token == 'true'
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Check out pinned CLB terrio fork
+        if: steps.token_check.outputs.has_token == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CLB-Engineering-Corporation/terrio
+          ref: a2bc99859cba4d97d5412a7c4485eabfda5ab3a4
+          path: .terrio-fork
+          persist-credentials: false
+
+      - name: Rust toolchain
+        if: steps.token_check.outputs.has_token == 'true'
+        run: rustup toolchain install 1.99.1 --profile minimal
+
+      - name: Stage taudem-fast-terrio crate
+        if: steps.token_check.outputs.has_token == 'true'
+        run: |
+          python3 scripts/release/prepare-terrio-crate.py \
+            --terrio-dir .terrio-fork \
+            --out-dir "$RUNNER_TEMP/taudem-fast-terrio"
+          rm -rf .terrio-fork
+
+      - name: Publish crates in dependency order
+        if: steps.token_check.outputs.has_token == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ inputs.tag || github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          published() {
+            curl -fsS -A "taudem-fast-release (gpt-cmdr)" \
+              "https://crates.io/api/v1/crates/$1/$2" > /dev/null 2>&1
+          }
+
+          publish_crate() {
+            local manifest=$1
+            local allow_dirty=$2
+            local locked=$3
+            local meta name version
+            meta=$(cargo +1.99.1 metadata --no-deps --format-version 1 --manifest-path "$manifest")
+            read -r name version < <(python3 -c 'import json,sys; p=json.load(sys.stdin)["packages"][0]; print(p["name"], p["version"])' <<< "$meta")
+
+            if published "$name" "$version"; then
+              echo "$name $version is already on crates.io; skipping."
+              return 0
+            fi
+
+            local args=(+1.99.1 publish --manifest-path "$manifest")
+            [[ "$allow_dirty" == "true" ]] && args+=(--allow-dirty)
+            [[ "$locked" == "true" ]] && args+=(--locked)
+
+            echo "=== Publishing $name $version ==="
+            local attempt=1
+            while true; do
+              if out=$(cargo "${args[@]}" 2>&1); then
+                echo "$out"
+                return 0
+              fi
+              echo "$out"
+              if printf '%s' "$out" | grep -qiE "401|403|unauthorized|forbidden|invalid token"; then
+                echo "Authentication/authorization error publishing $name; aborting immediately." >&2
+                exit 1
+              fi
+              if printf '%s' "$out" | grep -qi "already exists on crates.io\|already uploaded"; then
+                echo "$name $version already published; continuing."
+                return 0
+              fi
+              if printf '%s' "$out" | grep -qi "429\|too many\|try again after"; then
+                echo "Rate-limited by crates.io on $name (attempt $attempt); sleeping 90s..."
+                sleep 90
+              elif printf '%s' "$out" | grep -qi "no matching package named\|failed to select a version"; then
+                echo "Waiting 20s for crates.io index propagation for $name (attempt $attempt)..."
+                sleep 20
+              else
+                exit 1
+              fi
+              attempt=$((attempt + 1))
+              if [ "$attempt" -gt 30 ]; then
+                echo "Too many retries publishing $name" >&2
+                exit 1
+              fi
+            done
+          }
+
+          # 1. Publish taudem-fast-terrio first (skip if already live).
+          publish_crate "$RUNNER_TEMP/taudem-fast-terrio/Cargo.toml" true false
+
+          # 2. Publish taudem-fast when rust/Cargo.toml uses published dependencies only.
+          if grep -qE '^\s*terrio\s*=.*git\s*=' rust/Cargo.toml; then
+            echo "rust/Cargo.toml still uses a git dependency for terrio; skipping taudem-fast publish until dependency switch is merged."
+            exit 0
+          fi
+
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' rust/Cargo.toml)
+          if [[ ($REF_TYPE == tag || -n "$INPUT_TAG") && $REF_NAME != "v$version" ]]; then
+            echo "Tag $REF_NAME does not match rust/Cargo.toml version $version" >&2
+            exit 1
+          fi
+
+          publish_crate "rust/Cargo.toml" false true
