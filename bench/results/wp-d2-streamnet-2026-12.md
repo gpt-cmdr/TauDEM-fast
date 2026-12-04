@@ -39,6 +39,21 @@ foreach ($n in 1,2,3,4,8) {
 }
 ```
 
+## Logan DBF after the #6 fix (2026-12-03)
+
+Recorded for #7 on Windows 11 with C++ TauDEM 5.3.7 and MS-MPI against taudem-fast `--emulate-ranks N` at the same rank count. Input `Input/Base/logan.tif`, steps pitremove, d8flowdir, aread8, threshold, then streamnet. Each run is compared with `bench/streamnet_compare.py`.
+
+| ranks / threshold | rasters (7) | `tree.dat`, `coord.dat` | features | geometry | DBF values differing: before #7 → after |
+|---|---|---|---|---|---|
+| 1 / 200 | all EXACT | byte-identical | 3,592 | identical | 3 → 0 |
+| 4 / 200 | all EXACT | byte-identical | 3,592 | identical | 3 → 0 |
+| 8 / 200 | all EXACT | byte-identical | 3,592 | identical | 3 → 0 |
+| 1 / 100 | all EXACT | byte-identical | 7,287 | identical | 3 → 0 |
+| 4 / 100 | all EXACT | byte-identical | 7,287 | identical | 3 → 0 |
+| 8 / 100 | all EXACT | byte-identical | 7,287 | identical | 3 → 0 |
+
+After #7, `streamnet_compare.py` reports `EXACT` for all six: all 17 field descriptors and every record's bytes are equal. Before #7, every difference was in `Slope`, one unit in the 12th decimal (threshold 100: `0.124926757813` vs `0.124926757812`, `0.114428710938` vs `0.114428710937`). The formatter was also checked against `C:\Windows\System32\msvcr120.dll` `_snprintf` with `bench/msvcr120_fixture.py`: two fixtures (seeds 6 and 7), 4,845,915 lines, no differences.
+
 ## Integration and scope
 
 `taudem_fast::streamnet::streamnet` takes D8 and source grids plus sparse `StreamSample` values selected with `stream_cells`. It returns `StreamNetwork` with row-major `labels` and `order`, and `links` in feature order. `StreamLink::polyline()` yields outlet-first XY vertices and `StreamLink::metrics` exposes unrounded reach attributes. Each sample can carry an outlet ID for mandatory splits in the library.
