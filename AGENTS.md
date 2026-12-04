@@ -96,9 +96,11 @@ first and copy it to both.
 - Thread tuning (`RAYON_NUM_THREADS`): on 8+ core hosts, `RAYON_NUM_THREADS=6`
   is typically the best single-job balance of speed and parallel efficiency
   (`88%–91%` of 8-thread fused-pipeline speed at `65%–83%` efficiency on
-  `36 M–608 M` LiDAR DEMs, flat peak RAM); `RAYON_NUM_THREADS=4` is typically
-  better for concurrent multi-terrain batches or `< 5 M`-cell DEMs. Treat this
-  as typical, not universal (`bench/results/2026-12-04-thread-scaling.md`).
+  `36 M–608 M` LiDAR DEMs, flat fused-pipeline peak RAM); as a practical
+  heuristic (concurrent batches were not directly benchmarked),
+  `RAYON_NUM_THREADS=4` is typically preferred for concurrent multi-terrain
+  batches or `< 5 M`-cell DEMs. Treat this as typical, not universal
+  (`bench/results/2026-12-04-thread-scaling.md`).
 
 ## CI and releases
 

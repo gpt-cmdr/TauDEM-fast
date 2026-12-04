@@ -139,16 +139,20 @@ thread counts. [Full thread-scaling report](bench/results/2026-12-04-thread-scal
   `112×–903×` faster than 4-rank C++ TauDEM 5.3.7 at 8 threads (`24.9 s` vs
   `>1,630 s` cap on 608 M Lake Maurepas), scaling `3.89×–4.95×` at 6 threads
   (`65%–83%` efficiency) and `4.31×–5.61×` at 8 threads (`54%–70%` efficiency).
-- **Peak memory:** `72%–77%` lower peak working set than C++ TauDEM on all five
-  DEMs (`5.18 GiB` vs `19.61 GiB` on 608 M Lake Maurepas), staying flat across
+- **Peak memory (fused D8 pipeline):** `72%–77%` lower peak working set than
+  4-rank C++ TauDEM 5.3.7 on the four completed DEMs (`0.75 GiB` vs `3.32 GiB`
+  on 83.2 M RAS 7.0 mosaic) and `−74%` against the `19.61 GiB` observed peak of
+  the partial C++ run on 608 M Lake Maurepas (`5.18 GiB`), staying flat across
   `1–8` threads while C++ memory rises with every added MPI rank.
 - **Typical thread setting:** `RAYON_NUM_THREADS=6` is typically the best
   single-job balance of speed and parallel efficiency on 8+ core hosts
-  (`88%–91%` of 8-thread pipeline speed and `92%–99%` of 8-thread per-tool
-  speed). For concurrent multi-terrain batches or smaller (`< 5 M` cells) DEMs,
-  `RAYON_NUM_THREADS=4` is typically preferred. This guidance is typical rather
-  than universal and varies with DEM size, flat fraction, core count, and job
-  concurrency.
+  (`88%–91%` of 8-thread fused-pipeline speed and `86%–99%` of 8-thread
+  standalone per-tool speed on `36 M–608 M` terrains). As a practical heuristic
+  (concurrent batches were not directly benchmarked, and small-DEM efficiency
+  is lower — e.g., `41%` at `4T` on `1.6 M` Logan), `RAYON_NUM_THREADS=4` is
+  typically preferred for concurrent multi-terrain batches or `< 5 M`-cell
+  DEMs. This guidance is typical rather than universal and varies with DEM
+  size, flat fraction, core count, and job concurrency.
 
 Against [WhiteboxTools](bench/results/whitebox-2026-12.md), on one 8-core
 workstation, the same chain ran 3.6 to 10.5 times faster with 2 to 4 times less
