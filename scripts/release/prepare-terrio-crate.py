@@ -39,13 +39,15 @@ CRATE_NAME = "taudem-fast-terrio"
 CRATE_VERSION = "0.10.1"
 TERRIO_CRS_VERSION = "0.3.1"
 
-README_TEMPLATE = f"""# {CRATE_NAME}
+def render_readme(rev: str) -> str:
+    short_rev = rev[:8]
+    return f"""# {CRATE_NAME}
 
 Pure-Rust geospatial raster, vector, and point-cloud data I/O library.
 
 This crate is a fork of [opengeos/terrio](https://github.com/opengeos/terrio)
 packaged from [CLB-Engineering-Corporation/terrio](https://github.com/CLB-Engineering-Corporation/terrio)
-at commit `{EXPECTED_REV}` (`a2bc9985`) so that
+at commit `{rev}` (`{short_rev}`) so that
 [`taudem-fast`](https://crates.io/crates/taudem-fast) can be published to
 crates.io without git dependencies.
 
@@ -184,7 +186,7 @@ def write_dep_table(lines: list[str], header: str, deps: dict[str, Any], ws_deps
     lines.append("")
 
 
-def build_cargo_toml(root_toml: dict[str, Any], crate_toml: dict[str, Any]) -> str:
+def build_cargo_toml(root_toml: dict[str, Any], crate_toml: dict[str, Any], rev: str) -> str:
     ws_pkg = root_toml["workspace"]["package"]
     ws_deps = root_toml["workspace"]["dependencies"]
     pkg = crate_toml["package"]
@@ -195,6 +197,7 @@ def build_cargo_toml(root_toml: dict[str, Any], crate_toml: dict[str, Any]) -> s
     if license_expr != "MIT AND MPL-2.0 AND Apache-2.0":
         raise ValueError(f"Unexpected upstream terrio license: {license_expr!r}")
 
+    short_rev = rev[:8]
     lines: list[str] = [
         "[package]",
         f"name = {format_value(CRATE_NAME)}",
@@ -203,7 +206,7 @@ def build_cargo_toml(root_toml: dict[str, Any], crate_toml: dict[str, Any]) -> s
         f"rust-version = {format_value(rust_version)}",
         f"license = {format_value(license_expr)}",
         f'authors = ["Qiusheng Wu <giswqs@gmail.com>", "William M. Katzenmeyer"]',
-        f'description = "Pure-Rust geospatial raster, vector and point cloud data I/O (fork of opengeos/terrio at a2bc9985 for taudem-fast)"',
+        f"description = {format_value(f'Pure-Rust geospatial raster, vector and point cloud data I/O (fork of opengeos/terrio at {short_rev} for taudem-fast)')}",
         'repository = "https://github.com/CLB-Engineering-Corporation/terrio"',
         'homepage = "https://github.com/opengeos/terrio"',
         f'documentation = "https://docs.rs/{CRATE_NAME}"',
@@ -221,11 +224,14 @@ def build_cargo_toml(root_toml: dict[str, Any], crate_toml: dict[str, Any]) -> s
         "",
     ]
 
-    docs_meta = pkg.get("metadata", {}).get("docs.rs")
-    if docs_meta:
+    docs_meta = pkg.get("metadata", {}).get("docs", {}).get("rs")
+    if isinstance(docs_meta, dict) and docs_meta:
         lines.append("[package.metadata.docs.rs]")
-        for k, v in docs_meta.items():
-            lines.append(f"{format_key(k)} = {format_value(v)}")
+        # Build docs.rs with the default pure-Rust geotiff + parquet feature set
+        # rather than all-features (which would pull optional C/divergent drivers).
+        lines.append('features = ["geotiff", "parquet"]')
+        if "rustdoc-args" in docs_meta:
+            lines.append(f"rustdoc-args = {format_value(docs_meta['rustdoc-args'])}")
         lines.append("")
 
     # [dependencies]
@@ -289,6 +295,12 @@ def main() -> None:
     terrio_dir = args.terrio_dir.resolve()
     out_dir = args.out_dir.resolve()
 
+    if out_dir == terrio_dir or terrio_dir.is_relative_to(out_dir):
+        raise SystemExit(
+            f"Refusing to overwrite output directory {out_dir}: "
+            f"it is equal to or contains the source checkout {terrio_dir}."
+        )
+
     rev = verify_git_rev(terrio_dir, "" if args.allow_any_rev else EXPECTED_REV)
 
     root_toml = tomllib.loads((terrio_dir / "Cargo.toml").read_text(encoding="utf-8"))
@@ -308,8 +320,8 @@ def main() -> None:
     shutil.copy2(crate_dir / "NOTICE", out_dir / "NOTICE")
 
     # Write attribution README and flattened Cargo.toml.
-    (out_dir / "README.md").write_text(README_TEMPLATE, encoding="utf-8", newline="\n")
-    manifest_text = build_cargo_toml(root_toml, crate_toml)
+    (out_dir / "README.md").write_text(render_readme(rev), encoding="utf-8", newline="\n")
+    manifest_text = build_cargo_toml(root_toml, crate_toml, rev)
     (out_dir / "Cargo.toml").write_text(manifest_text, encoding="utf-8", newline="\n")
 
     print(f"Staged {CRATE_NAME} {CRATE_VERSION} from terrio@{rev[:10]} -> {out_dir}")
