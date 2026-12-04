@@ -1,7 +1,13 @@
 # TauDEM-fast command reference
 
-Build with `cargo build --release --locked` from this directory. The executable
-is `target/release/taudem-fast` (`.exe` on Windows). Set `RAYON_NUM_THREADS` to
+TauDEM-fast is a Rust port of [TauDEM](https://github.com/dtarb/TauDEM) by
+David Tarboton, Utah State University, distributed under `GPL-3.0-only` (see
+`LICENSE` and the upstream notice in `license.txt`).
+
+Install from crates.io with `cargo install taudem-fast` (or add the `taudem_fast`
+library with `cargo add taudem-fast`), or build from source with
+`cargo build --release --locked` from this directory. The executable is
+`target/release/taudem-fast` (`.exe` on Windows). Set `RAYON_NUM_THREADS` to
 limit the number of compute and GeoTIFF worker threads.
 
 ```text

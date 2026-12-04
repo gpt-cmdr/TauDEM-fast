@@ -19,6 +19,21 @@ Rust 1.99.1 and `Cargo.lock`, from a clean checkout of the triggering commit:
   `contents: write` token never reaches a shared runner. If the release exists,
   it uploads the four files and refuses to replace an asset that is already
   attached. Otherwise it creates a draft release with them.
+- `crates` runs on `ubuntu-latest` inside the `crates-io` GitHub environment
+  (keeping `CARGO_REGISTRY_TOKEN` off shared self-hosted runners). If
+  `CARGO_REGISTRY_TOKEN` is unset, it skips cleanly without failing. When set,
+  it stages `taudem-fast-terrio` via `scripts/release/prepare-terrio-crate.py`
+  from the pinned `CLB-Engineering-Corporation/terrio` commit, publishes it if
+  that version is not already on crates.io, waits for index propagation, and
+  publishes `taudem-fast`. It can also be rerun on a tag via
+  `gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish_crates=true`.
+- `pypi` runs on `ubuntu-latest` inside the `pypi` GitHub environment (keeping
+  `PYPI_API_TOKEN` off shared self-hosted runners). If `PYPI_API_TOKEN` is
+  unset, it skips cleanly without failing. When set, it wraps the verified
+  release archives via `scripts/release/build-wheels.py`, runs
+  `twine check --strict`, and uploads to PyPI (`--skip-existing`). It can be
+  rerun on a tag once the token is configured via
+  `gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish_pypi=true`.
 
 To release, push the tag. The workflow builds, tests and packages, then
 publishes. Review the draft, add the notes from `docs/release-notes/`, and

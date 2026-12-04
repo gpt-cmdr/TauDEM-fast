@@ -89,7 +89,8 @@ def metadata(version: str) -> bytes:
     head = f"""Metadata-Version: 2.4
 Name: {NAME}
 Version: {version}
-Summary: Fast Rust port of TauDEM terrain analysis and watershed delineation (taudem-fast executable)
+Summary: Fast Rust port of TauDEM by David Tarboton, Utah State University (taudem-fast executable)
+Author: William M. Katzenmeyer
 Home-page: https://github.com/gpt-cmdr/TauDEM-fast
 Project-URL: Source, https://github.com/gpt-cmdr/TauDEM-fast
 Project-URL: Releases, https://github.com/gpt-cmdr/TauDEM-fast/releases

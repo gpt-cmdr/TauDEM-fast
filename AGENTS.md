@@ -106,8 +106,9 @@ first and copy it to both.
 
 - CI runs only on CLB self-hosted runners (`clb-ci-linux` on Slurm,
   `clb-ci-windows`). Do not add GitHub-hosted Linux or Windows jobs or hosted
-  fallbacks; the only GitHub-hosted job is the release publish step, which
-  holds the `contents: write` token away from shared runners. `test.yml` is
+  fallbacks; the only GitHub-hosted jobs are the release `publish`, `crates`,
+  and `pypi` steps, which keep the `contents: write`, `CARGO_REGISTRY_TOKEN`,
+  and `PYPI_API_TOKEN` credentials away from shared runners. `test.yml` is
   upstream's Docker workflow; it triggers only on upstream's `Develop` branch
   and never runs in this fork.
 - Releases follow [docs/releasing.md](docs/releasing.md): bump

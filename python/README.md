@@ -1,9 +1,10 @@
 # taudem-fast
 
 `taudem-fast` is a fast Rust port of [TauDEM](https://github.com/dtarb/TauDEM)
-terrain analysis: PitRemove, D8FlowDir, AreaD8, Threshold, StreamNet,
-DinfFlowDir and AreaDinf, plus a `delineate` command that goes from a DEM to
-cloud-optimized GeoTIFF rasters and GeoParquet streams and catchments.
+by David Tarboton, Utah State University — terrain analysis: PitRemove, D8FlowDir,
+AreaD8, Threshold, StreamNet, DinfFlowDir and AreaDinf, plus a `delineate` command
+that goes from a DEM to cloud-optimized GeoTIFF rasters and GeoParquet streams
+and catchments.
 
 This package installs the `taudem-fast` executable for Windows x64 and Linux
 x86_64. The executable is the one published on the

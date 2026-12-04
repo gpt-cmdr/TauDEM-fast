@@ -2,8 +2,9 @@
 
 <p align="center"><img src="docs/assets/taudem-fast_logo.svg" alt="TauDEM-fast logo" width="420"></p>
 
-TauDEM-fast is the Rust engine in this TauDEM fork. It fills depressions, routes
-flow, accumulates contributing area, and delineates stream networks and catchments
+TauDEM-fast is a Rust port of [TauDEM](https://github.com/dtarb/TauDEM) by
+David Tarboton, Utah State University. It fills depressions, routes flow,
+accumulates contributing area, and delineates stream networks and catchments
 from GeoTIFF DEMs. The engine runs in one process and uses Rust threads. It does
 not require an MPI runtime, GDAL, or Python.
 
@@ -14,6 +15,13 @@ On Windows x64 or Linux x86_64, install from PyPI:
 ```sh
 pip install taudem-fast
 taudem-fast --version
+```
+
+Or install from crates.io as a Rust CLI or library dependency:
+
+```sh
+cargo install taudem-fast
+cargo add taudem-fast
 ```
 
 The wheel contains the same executable as the GitHub release. From Python,

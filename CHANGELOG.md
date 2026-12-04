@@ -2,8 +2,10 @@
 
 ## Unreleased
 
+## v0.1.2
+
 - Fix `streamnet` DBF numbers on Windows that differed from TauDEM 5.3.7 by
-  one unit in the last decimal (#6). 5.3.7 writes the DBF through GDAL 2.1,
+  one unit in the last decimal (#6, #7). 5.3.7 writes the DBF through GDAL 2.1,
   whose MSVCR120 runtime rounds to 17 significant digits before rounding to
   the field's decimals, so a value just below a decimal tie rounds up (Logan,
   threshold 200: 3 of 3,592 `Slope` values). taudem-fast now reproduces that
@@ -12,12 +14,22 @@
   `bench/msvcr120_fixture.py` checks the formatter against the DLL. `tree.dat`
   and `coord.dat` keep their existing format, and output on other platforms
   is unchanged.
+- Publish Rust crates to crates.io: package the pinned CLB `terrio` fork
+  (`a2bc9985`) as `taudem-fast-terrio 0.10.1` (`MIT AND MPL-2.0 AND Apache-2.0`)
+  and publish `taudem-fast 0.1.2` (`GPL-3.0-only`) with full crate metadata,
+  upstream attribution, and `LICENSE`/`license.txt` bundled in the `.crate`
+  archive (#11).
 - Publish PyPI wheels: `pip install taudem-fast` installs the release
   executable for Windows x64 and Linux x86_64, and the `taudem_fast` Python
-  package locates it (`find_taudem_fast_bin()`). The 0.1.1 wheels wrap the
-  v0.1.1 release executables unchanged. `scripts/release/build-wheels.py`
-  builds them from verified release assets.
-- Add the TauDEM-fast logo and link-preview card (`docs/assets/`).
+  package locates it (`find_taudem_fast_bin()`). `scripts/release/build-wheels.py`
+  builds them from verified release assets (#4).
+- Add the TauDEM-fast logo and link-preview card (`docs/assets/`) (#4).
+- Add repository agent contract (`AGENTS.md`), canonical `taudem-fast` and
+  `taudem-fast-validation` skills (#5, #9), WhiteboxTools comparison and
+  algorithm notes (`docs/why-its-fast.md`) (#8), and the 1–8 thread scaling and
+  peak-memory benchmark report and figures (#10).
+
+See [the release notes](docs/release-notes/v0.1.2.md).
 
 ## v0.1.1
 

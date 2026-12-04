@@ -45,14 +45,34 @@ fn main() {
     let terrio = std::fs::read_to_string(&lock)
         .ok()
         .and_then(|text| {
-            text.split("[[package]]")
-                .find(|package| package.contains("name = \"terrio\""))
-                .and_then(|package| {
-                    package
-                        .lines()
-                        .find_map(|line| line.trim().strip_prefix("source = \""))
-                        .map(|source| source.trim_end_matches('"').to_string())
-                })
+            let pkg = text
+                .split("[[package]]")
+                .find(|package| package.contains("name = \"taudem-fast-terrio\""))
+                .or_else(|| {
+                    text.split("[[package]]")
+                        .find(|package| package.contains("name = \"terrio\""))
+                })?;
+            let name = pkg
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("name = \""))
+                .map(|v| v.trim_end_matches('"'))
+                .unwrap_or("terrio");
+            let version = pkg
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("version = \""))
+                .map(|v| v.trim_end_matches('"'));
+            let source = pkg
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("source = \""))
+                .map(|v| v.trim_end_matches('"'));
+            match (version, source) {
+                (Some(v), Some(s)) if s.starts_with("registry+") => {
+                    Some(format!("{name} {v} ({s})"))
+                }
+                (_, Some(s)) => Some(s.to_string()),
+                (Some(v), None) => Some(format!("{name} {v}")),
+                (None, None) => None,
+            }
         })
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=TAUDEM_FAST_TERRIO_SOURCE={terrio}");
