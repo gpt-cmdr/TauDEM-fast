@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use taudem_fast::streamnet::DecimalTies;
 use taudem_fast::{
     DIRECTION_NODATA as ND, Grid,
     streamnet::{
         StreamGeometry, StreamNetwork, StreamOptions, StreamSample, WATERSHED_NODATA, stream_cells,
-        streamnet, write_tree_and_coords,
+        streamnet, write_shapefile, write_shapefile_with_ties, write_tree_and_coords,
     },
 };
 
@@ -144,6 +145,70 @@ fn coordinate_decimal_ties_follow_the_platform_reference() {
             .lines()
             .all(|line| line.contains(expected))
     );
+}
+
+/// The DBF `Slope` column text of each record (N 16.12, the eleventh field).
+fn dbf_slopes(path: &std::path::Path) -> Vec<String> {
+    let dbf = std::fs::read(path.with_extension("dbf")).unwrap();
+    let records = u32::from_le_bytes(dbf[4..8].try_into().unwrap()) as usize;
+    let header = u16::from_le_bytes(dbf[8..10].try_into().unwrap()) as usize;
+    let size = u16::from_le_bytes(dbf[10..12].try_into().unwrap()) as usize;
+    let widths: Vec<usize> = dbf[32..header - 1]
+        .chunks(32)
+        .map(|field| field[16] as usize)
+        .collect();
+    let start = 1 + widths[..10].iter().sum::<usize>();
+    (0..records)
+        .map(|i| {
+            let row = &dbf[header + i * size..][..size];
+            String::from_utf8(row[start..start + widths[10]].to_vec()).unwrap()
+        })
+        .collect()
+}
+
+/// Issue #6: TauDEM 5.3.7 formats DBF numbers with GDAL 2.1's MSVCR120,
+/// which rounds to 17 significant digits before the field's decimals.
+#[test]
+fn dbf_slopes_just_below_a_decimal_tie_follow_the_platform_reference() {
+    let mut network = solve(Grid::new(4, 1).unwrap(), &[(1, 1), (2, 1)], 1, false, &[]);
+    // Logan, threshold 200: f32 drop / length, each a double just below the
+    // 12-decimal tie (3.388916015625 / 30 = 0.112963867187499997...).
+    let cases = [
+        (3.388916015625_f64, 30.0, "0.112963867188", "0.112963867187"),
+        (3.249755859375, 30.0, "0.108325195313", "0.108325195312"),
+        (70.24072265625, 300.0, "0.234135742188", "0.234135742187"),
+    ];
+    let template = network.links[0].clone();
+    network.links = cases
+        .iter()
+        .map(|&(drop, length, _, _)| {
+            let mut link = template.clone();
+            link.metrics.drop = drop as f32;
+            link.metrics.length = length;
+            link.metrics.slope = f64::from(drop as f32) / length;
+            link
+        })
+        .collect();
+    let dir = std::env::temp_dir().join(format!("taudem-fast-dbf-ties-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let net = dir.join("net.shp");
+
+    write_shapefile(&net, &network.links, None).unwrap();
+    let host: Vec<_> = cases
+        .iter()
+        .map(|&(_, _, windows, other)| {
+            format!("{:>16}", if cfg!(windows) { windows } else { other })
+        })
+        .collect();
+    assert_eq!(dbf_slopes(&net), host);
+
+    write_shapefile_with_ties(&net, &network.links, None, DecimalTies::Even).unwrap();
+    let even: Vec<_> = cases
+        .iter()
+        .map(|&(_, _, _, even)| format!("{even:>16}"))
+        .collect();
+    assert_eq!(dbf_slopes(&net), even);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
