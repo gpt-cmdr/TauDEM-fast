@@ -3,6 +3,7 @@
 mod d8flowdir_tiled;
 mod delineate;
 mod delineate_tiled;
+mod distdown_cmd;
 mod io;
 mod polygonize_cmd;
 mod sha256;
@@ -107,6 +108,7 @@ fn run(args: Vec<String>) -> Result<()> {
             polygonize_cmd::HELP,
             delineate::HELP
         );
+        println!("\n{}", distdown_cmd::HELP);
         return Ok(());
     }
     if matches!(command, "--version" | "-V") {
@@ -117,6 +119,7 @@ fn run(args: Vec<String>) -> Result<()> {
         "polygonize" => return polygonize_cmd::run_polygonize(&args[1..]),
         "edge-qa" => return polygonize_cmd::run_edge_qa(&args[1..]),
         "delineate" => return delineate::run(&args[1..]),
+        "dinfdistdown" => return distdown_cmd::run(&args[1..]),
         _ => {}
     }
     let (required, optional): (&[&str], &[&str]) = match command {
