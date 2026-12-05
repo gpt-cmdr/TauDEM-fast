@@ -20,7 +20,9 @@ vertical, p Pythagoras, s surface), in either order; the default is ave h.
 '-m ave v' is Height Above Nearest Drainage (HAND). -fel is required for v,
 p and s. -wg weights the horizontal step (ignored for v). A cell is on the
 stream where the STREAMS sample is >= 1. -nc keeps cells whose flow path
-leaves the grid or meets nodata. The output nodata is -3.4028235e38.";
+leaves the grid or meets nodata. The output nodata is -3.4028235e38.
+It runs in memory; --mode, --max-memory and the other tiling options are
+refused, and so is -slp (accepted but unused by C++ TauDEM).";
 
 pub fn run(args: &[String]) -> Result<()> {
     let total = Instant::now();
@@ -32,7 +34,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
-            "-ang" | "-fel" | "-src" | "-dd" | "-wg" | "-slp" => {
+            "-ang" | "-fel" | "-src" | "-dd" | "-wg" => {
                 let value = it.next().ok_or_else(|| format!("{flag} needs a path"))?;
                 paths.insert(
                     match flag.as_str() {
@@ -40,8 +42,7 @@ pub fn run(args: &[String]) -> Result<()> {
                         "-fel" => "-fel",
                         "-src" => "-src",
                         "-dd" => "-dd",
-                        "-wg" => "-wg",
-                        _ => "-slp",
+                        _ => "-wg",
                     },
                     value.clone(),
                 );

@@ -1,6 +1,6 @@
 ---
 name: taudem-fast
-description: "Install and run taudem-fast, the Rust port of TauDEM (pitremove, d8flowdir, aread8, threshold, streamnet, dinfflowdir, areadinf, plus fused pipeline/delineate), correctly: C++ flag mapping, MPI rank emulation, memory modes, receipts, and what it refuses. Use for any terrain conditioning, flow routing, stream network or catchment delineation task that would otherwise call C++ TauDEM."
+description: "Install and run taudem-fast, the Rust port of TauDEM (pitremove, d8flowdir, aread8, threshold, streamnet, dinfflowdir, areadinf, dinfdistdown/HAND, plus fused pipeline/delineate), correctly: C++ flag mapping, MPI rank emulation, memory modes, receipts, and what it refuses. Use for any terrain conditioning, flow routing, stream network or catchment delineation task that would otherwise call C++ TauDEM."
 shared_corpus: true
 harness_scope: shared
 source_owner: gpt-cmdr
@@ -22,7 +22,8 @@ equivalence with the [taudem-fast-validation](../taudem-fast-validation/SKILL.md
 ## 1. Decide whether taudem-fast applies
 
 - **Ported:** `pitremove`, `d8flowdir`, `aread8`, `threshold`, `streamnet`,
-  `dinfflowdir`, `areadinf`. **Added:** `pipeline` (fused raster stages),
+  `dinfflowdir`, `areadinf`, `dinfdistdown` (in memory only; `-m ave v` is
+  HAND). **Added:** `pipeline` (fused raster stages),
   `delineate` (DEM to COG rasters, GeoParquet streams/catchments/outlets and
   QA JSON), `polygonize`, `edge-qa`.
 - **Refused (use C++ TauDEM):** `aread8 -o` and `-wg`, `areadinf -o`,
