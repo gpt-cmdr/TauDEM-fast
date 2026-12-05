@@ -12,6 +12,7 @@ mod d8;
 pub mod d8_tiled;
 mod dinf;
 pub mod dinf_tiled;
+pub mod distdown;
 mod flood;
 pub mod pipeline_tiled;
 pub mod pitremove_tiled;

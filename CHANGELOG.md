@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `dinfdistdown`, a port of TauDEM's DinfDistDown: distance down to the
+  stream along D-infinity flow paths, with `-m ave|max|min h|v|p|s`, `-wg` and
+  `-nc`. `-m ave v` gives Height Above Nearest Drainage (HAND). It runs in
+  memory and matches C++ TauDEM 5.5.0 bit for bit on Logan and a flat 1 m
+  USGS 3DEP window for all 24 method, statistic and edge-check combinations,
+  with and without weights, against C++ at 1 and 4 MPI ranks
+  (`bench/results/dinfdistdown-hand-2026-12.md`).
+
 ## v0.1.2
 
 - Fix `streamnet` DBF numbers on Windows that differed from TauDEM 5.3.7 by
