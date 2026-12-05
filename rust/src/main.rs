@@ -54,8 +54,10 @@ taudem-fast pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 A
 taudem-fast pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
                          [-sca AREA] [-4] [-depmask MASK] [-nc | --sca-nc UNCHECKED]
                          (in-memory only)
-Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
+Every subcommand above also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
+dinfdistdown (below) accepts only --profile-json, --mode auto|in-memory and
+--max-memory.
 
 Raster inputs and outputs are GeoTIFFs. Pipeline computes area even without
 output paths. -nc disables edge-contamination checks. --ad8-nc writes

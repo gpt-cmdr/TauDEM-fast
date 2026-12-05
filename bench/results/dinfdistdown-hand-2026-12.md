@@ -27,8 +27,26 @@ that weight-nodata contamination is exercised.
 | Base / Logan (`Input/Base/logan.tif`) | 985 × 1,660, 30 m | 200 | 84 | 84 bit-identical, 0 mask differences |
 | USGS 3DEP 1 m `USGS_1M_14_x65y520_ND_3DEPProcessing_D22`, window xoff 4500, yoff 6500 (Red River Valley, ND; public domain) | 2,500 × 2,500, 1 m, EPSG:26914; 3,229,438 cells (51.7%) routed across flats by D8 | 1000 | 84 | 84 bit-identical, 0 mask differences |
 
+A third case checks non-finite angles. 300 cells of the Logan `ang.tif`
+were set to NaN (150 on the stream, 150 off it; random seed 7), with the
+same `fel` and `src`. Its matrix has no `-wg` (24 combinations at 1 and 4
+ranks, 48 comparisons), and all 48 are bit-identical. TauDEM's `isNodata`
+treats NaN as data, so a NaN stream cell is 0 and a NaN cell off the stream
+has no receivers. The first version of this port treated NaN angles as
+nodata and differed from C++ in 25,835 cells of the `-m ave v -nc` result;
+it was fixed after review.
+
 On the flat window, `-m ave v` (HAND) has 5,595,842 valid cells with a median
 of 0.011 m, and 96.7% of cells lie within 1 m of their drainage.
+
+## Memory
+
+The command runs in memory only. It estimates its working set as 48 MiB
+plus 4 bytes per input grid per cell (`ang`, `src`, and `fel` and `-wg`
+where used), 2 bytes for the receiver masks and pending counts, 4 bytes per
+result grid (two for `p`) and 4 bytes for a ready queue that can hold every
+cell: 18 to 30 bytes per cell. It refuses a raster whose estimate exceeds
+`--max-memory` (default as for the other commands).
 
 ## Precision details reproduced
 

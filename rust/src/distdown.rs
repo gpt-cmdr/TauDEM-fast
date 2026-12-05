@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use rayon::prelude::*;
 
 use crate::areadinf::Fractions;
-use crate::{DX, DY, Grid, OPPOSITE, missing};
+use crate::{DX, DY, Grid, OPPOSITE};
 
 /// TauDEM's `MISSINGFLOAT` (`-FLT_MAX`), the nodata value of the output.
 pub const DISTANCE_NODATA: f32 = f32::MIN;
@@ -46,11 +46,14 @@ pub enum Statistic {
 pub struct DistDownInput<'a> {
     pub grid: Grid,
     /// D-infinity flow angles and their file nodata.
+    /// A sample is nodata only when it is within 1e-5 of `angle_nodata`, as
+    /// in TauDEM's `isNodata`; NaN is data with no receivers.
     pub angles: &'a [f32],
     pub angle_nodata: f32,
     /// Filled elevations; required for every method except `Horizontal`.
     pub elevations: Option<(&'a [f32], f32)>,
-    /// Stream raster samples; a cell is on the stream when its sample is >= 1.
+    /// Stream raster samples; a cell is on the stream when its sample is >= 1
+    /// (NaN is not).
     pub streams: &'a [f32],
     /// Optional horizontal-distance weights (`-wg`) and their nodata.
     /// TauDEM ignores weights for `Vertical`.
@@ -64,6 +67,16 @@ pub struct DistDownInput<'a> {
     pub check_contamination: bool,
 }
 
+/// Peak bytes per cell of [`dinf_dist_down`] and its CLI: the input grids
+/// (4 bytes each), the receiver masks and pending counts (1 byte each), the
+/// result grids (4 bytes each) and a ready queue that can hold every cell
+/// (4 bytes).
+pub fn bytes_per_cell(distance: Distance, weights: bool) -> u64 {
+    let inputs = 2 + u64::from(distance != Distance::Horizontal) + u64::from(weights);
+    let results = 1 + u64::from(distance == Distance::Pythagoras);
+    4 * inputs + 2 + 4 * results + 4
+}
+
 const INACTIVE: u8 = u8::MAX;
 const DONE: u8 = u8::MAX - 1;
 
@@ -74,6 +87,12 @@ pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
     let width = grid.width();
     assert_eq!(input.angles.len(), grid.cells());
     assert_eq!(input.streams.len(), grid.cells());
+    if let Some((z, _)) = input.elevations {
+        assert_eq!(z.len(), grid.cells(), "elevations must cover the grid");
+    }
+    if let Some((w, _)) = input.weights {
+        assert_eq!(w.len(), grid.cells(), "weights must cover the grid");
+    }
     assert!(input.spacing.len() == 1 || input.spacing.len() == grid.height());
     if input.distance != Distance::Horizontal {
         assert!(
@@ -81,6 +100,7 @@ pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
             "-fel is required for -m v, p and s"
         );
     }
+    let on_stream = |cell: usize| input.streams[cell] >= 1.0;
     let rows: Vec<Fractions> = input.spacing.iter().copied().map(Fractions::new).collect();
     let row_of = |cell: usize| if rows.len() == 1 { 0 } else { cell / width };
     // dist[j][k] in TauDEM: sqrt(dxc^2*d1^2 + dyc^2*d2^2) in double, stored as float.
@@ -105,7 +125,7 @@ pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
         .for_each(|(row, (routes, chunk))| {
             let fractions = &rows[if rows.len() == 1 { 0 } else { row }];
             for (route, &angle) in routes.iter_mut().zip(chunk) {
-                if !missing(angle, input.angle_nodata) {
+                if !missing_exact(angle, input.angle_nodata) {
                     *route = fractions.directions(angle);
                 }
             }
@@ -120,7 +140,7 @@ pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
             continue;
         }
         let mut count = 0u8;
-        if input.streams[i] < 1.0 {
+        if !on_stream(i) {
             each_route(grid, i, routes, |_, j| {
                 if outgoing[j] != INACTIVE {
                     count += 1;
@@ -152,7 +172,7 @@ pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
         let dist = &lengths[row];
         let angle = input.angles[i];
 
-        if input.streams[i] >= 1.0 {
+        if on_stream(i) {
             horizontal[i] = 0.0;
             if !vertical.is_empty() {
                 vertical[i] = 0.0;
@@ -168,7 +188,8 @@ pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
             let mut first = true;
             for (k, &length) in dist.iter().enumerate().skip(1) {
                 let p = fractions.proportion(angle, k);
-                if p <= 0.0 {
+                // NaN angles give NaN proportions, which TauDEM's `p > 0` rejects.
+                if p.is_nan() || p <= 0.0 {
                     continue;
                 }
                 let Some(j) = grid.neighbor(i, i % width, k) else {
@@ -290,8 +311,8 @@ fn combine(statistic: Statistic, current: f32, term: f32, p: f64, first: bool) -
     }
 }
 
-/// TauDEM's `isNodata`: `|value - nodata| < 1e-5` in float. Unlike
-/// [`missing`], a non-finite sample is data.
+/// TauDEM's `isNodata`: `|value - nodata| < 1e-5` in float. Unlike the
+/// crate's `missing`, a non-finite sample is data.
 #[inline]
 fn missing_exact(value: f32, nodata: f32) -> bool {
     (value - nodata).abs() < 1.0e-5
@@ -413,6 +434,88 @@ mod tests {
             false,
         );
         assert_eq!(h[2], DISTANCE_NODATA);
+    }
+
+    #[test]
+    fn edge_check_drops_a_split_that_leaves_the_grid() {
+        // Cell (0,1) splits between east, a stream cell, and northeast, off
+        // the grid. Checked: nodata. Unchecked: the in-grid share only.
+        let grid = Grid::new(3, 2).unwrap();
+        let mut angles = vec![-9999.0f32; 6];
+        let mut streams = vec![0.0f32; 6];
+        angles[1] = (PI / 8.0) as f32;
+        angles[2] = 0.0;
+        streams[2] = 1.0;
+        let checked = run(
+            grid,
+            &angles,
+            None,
+            &streams,
+            Distance::Horizontal,
+            Statistic::Average,
+            true,
+        );
+        let unchecked = run(
+            grid,
+            &angles,
+            None,
+            &streams,
+            Distance::Horizontal,
+            Statistic::Average,
+            false,
+        );
+        assert_eq!(checked[1], DISTANCE_NODATA);
+        assert!((unchecked[1] - 10.0).abs() < 1e-4, "{}", unchecked[1]);
+    }
+
+    #[test]
+    fn nan_samples_follow_tau_dem() {
+        // A stream cell with a NaN angle is data, so it is 0. A NaN stream
+        // sample is not a stream cell: the cell drains east to the stream.
+        let grid = Grid::new(3, 1).unwrap();
+        let angles = [0.0f32, 0.0, f32::NAN];
+        let streams = [f32::NAN, 0.0, 1.0];
+        let h = run(
+            grid,
+            &angles,
+            None,
+            &streams,
+            Distance::Horizontal,
+            Statistic::Average,
+            false,
+        );
+        assert_eq!(h, vec![20.0, 10.0, 0.0]);
+        // A NaN angle off the stream has no receivers: nodata.
+        let streams = [0.0f32, 0.0, 0.0];
+        let h = run(
+            grid,
+            &angles,
+            None,
+            &streams,
+            Distance::Horizontal,
+            Statistic::Average,
+            false,
+        );
+        assert_eq!(h, vec![DISTANCE_NODATA; 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "elevations must cover the grid")]
+    fn short_elevations_are_rejected() {
+        let grid = Grid::new(2, 1).unwrap();
+        let short = [1.0f32];
+        dinf_dist_down(&DistDownInput {
+            grid,
+            angles: &[0.0, 0.0],
+            angle_nodata: -9999.0,
+            elevations: Some((&short, -9999.0)),
+            streams: &[0.0, 1.0],
+            weights: None,
+            spacing: &[(1.0, 1.0)],
+            distance: Distance::Vertical,
+            statistic: Statistic::Average,
+            check_contamination: true,
+        });
     }
 
     #[test]
