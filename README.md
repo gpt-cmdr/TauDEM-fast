@@ -111,6 +111,9 @@ Native GeoTIFF packing can vary with tile size. Tiled AreaD8's opt-in
 [D-infinity parity](bench/results/wp-d6-dinfinity-delineate-2026-12.md) ·
 [COG optimization parity](bench/results/cog-tail-final-2026-12.md)
 
+Parity includes TauDEM's limits. For example, D-infinity contributing area is
+not exactly conserved. See [TauDEM behaviors worth knowing](docs/upstream-behavior.md).
+
 ## Benchmarks
 
 The committed LiDAR fleet run measured PitRemove → D8FlowDir → AreaD8,
@@ -203,6 +206,7 @@ writer. [D5 comparisons](bench/results/wp-d5-delineate-2026-12.md) ·
 See the [CMake targets](src/CMakeLists.txt) and
 [port inventory](docs/rust-port/SCOPE.md).
 The binary archives contain the Rust engine.
+`d8vdisttostrm` has source in `src/` but no CMake target.
 
 ---
 

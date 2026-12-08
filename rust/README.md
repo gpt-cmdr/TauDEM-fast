@@ -23,6 +23,8 @@ taudem-fast streamnet -fel fel.tif -p p.tif -ad8 ad8.tif -src src.tif \
 taudem-fast pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8.tif]
                    [-4] [-depmask mask.tif] [-nc | --ad8-nc ad8nc.tif]
                    [-src src.tif [-thresh 100]]
+taudem-fast pipeline --dinf -z dem.tif [-fel fel.tif] [-ang ang.tif] [-slp slp.tif]
+                   [-sca sca.tif] [-4] [-depmask mask.tif] [-nc | --sca-nc unchecked.tif]
 taudem-fast polygonize -w w.tif -fel fel.tif -checked ad8.tif -net net.shp -o DIR [...]
 taudem-fast edge-qa -fel fel.tif -checked ad8.tif -qa qa.json [...]
 taudem-fast delineate -z dem.tif --out DIR (--stream-area-sqmi SQMI | --thresh CELLS) [...]
