@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+No change to any output.
+
+- Document TauDEM behaviors that taudem-fast shares with C++
+  (`docs/upstream-behavior.md`): D-infinity contributing area is not conserved
+  (up to 5.2% over a 1,000,000-cell straight path towards W; 0 towards E and
+  S), and C++ `inundepth` gives no depth when the forecast flow equals a
+  rating-table flow (`bench/inundepth_boundary.py`).
+- Add invariant tests: no routing cycle or silent nodata on flat-heavy
+  terrain, and the D-infinity area losses above.
+- Fix documentation that described options which were never built
+  (`--compat-flats`, `--compat-f32`, `--out-f64` and others), mark the
+  delineation design as implemented, list `pipeline --dinf` in the command
+  reference, and correct `--help`, which said D-infinity runs only in memory.
+
 ## v0.1.2
 
 - Fix `streamnet` DBF numbers on Windows that differed from TauDEM 5.3.7 by

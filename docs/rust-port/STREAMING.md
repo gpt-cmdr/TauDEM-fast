@@ -1,5 +1,13 @@
 # `taudem-fast` Streaming & Out-of-Core Execution Design
 
+> **Design record, written before the code.** Tiled execution shipped. The
+> `--compat-f32` and `--fast-flats` flags discussed below did not: tiled AreaD8
+> matches TauDEM's `f32` sums by default (decision 1, option A, in section 7.2),
+> `--exact-area` writes exact counts instead, and there is no approximate flat
+> mode. Source line numbers and the buffer inventory in section 1 describe the
+> code before streaming. See the [command reference](../../rust/README.md) for
+> current behavior.
+
 **Scope**: Decision-ready architecture and work-package plan for streaming / out-of-core execution of `taudem-fast` (`pitremove`, `d8flowdir`, `aread8`, and fused `pipeline`) on `G:\GH\TauDEM` (branch `rust-port`), jointly optimizing **peak memory** and **wall time** while preserving bit-exact parity with TauDEM. Targets running Tickfaw ($3.99\times 10^9$ cells) on 32–64 GB workstations (and under explicit 4–16 GB budgets) and cutting $10^9$-cell peak RAM from 25 GiB to ~2 GiB while improving wall time ~3×.
 
 ---

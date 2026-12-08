@@ -1,5 +1,21 @@
 # TauDEM Rust Rewrite — Architecture & Implementation Scope
 
+> **Historical design record, written before the port. It is not a description
+> of what shipped.** For the commands and flags that exist, use the
+> [command reference](../../rust/README.md) and `taudem-fast --help`. The
+> differences that matter:
+>
+> | This document proposes | The shipped `taudem-fast` |
+> |---|---|
+> | Barnes (2014) flat routing by default, `--compat-flats` for TauDEM's | Only TauDEM's Garbrecht–Martz flat routing. There is no flat-mode flag. |
+> | `f64` accumulation by default, `--compat-f32`, `--out-f64` | `f32` accumulation as in TauDEM. None of these flags exist. The one alternative is `aread8 --exact-area` (tiled only). |
+> | `taudem` multicall binary dispatching on `argv[0]` | One executable, `taudem-fast`, with subcommands. |
+> | TauDEM "simple usage" (`pitremove dem.tif`) | Flags only. |
+> | `--threads`, `--mem-limit`, `--compression`, `--tiled`, `--bigtiff`, `--compat-layout` | `RAYON_NUM_THREADS` and `--max-memory`. Output is tiled Deflate with automatic BigTIFF. |
+> | A multi-crate `taudem-*` workspace | One crate, `taudem-fast`. |
+> | StreamNet link ids that need only be graph-isomorphic | `streamnet --emulate-ranks N` reproduces TauDEM's ids for `N` MPI ranks. |
+> | A port of the whole tool inventory | Seven tools as of v0.1.2: `pitremove`, `d8flowdir`, `aread8`, `threshold`, `streamnet`, `dinfflowdir`, `areadinf`. See the [README](../../README.md#tools-available-only-in-upstream-c) for the C++-only list. |
+
 **Target**: High-performance, pure-Rust rewrite of TauDEM (`G:\GH\TauDEM`, branch `rust-port` at upstream `dtarb/TauDEM` Develop `b994ed2`) optimized for $10^9$–$10^{10}$ cell LiDAR DEMs (e.g., HEC-RAS terrain GeoTIFFs), using our `terrio` fork (`H:\CLB-Repos\terrio-clb`, `main` at `90160a28`) for pure-Rust geospatial I/O and validated against `dtarb/TauDEM-Test-Data` (`master`) plus the local HEC-RAS terrain tiers in [`TERRAINS.md`](TERRAINS.md).
 
 **Design goals**:
@@ -112,7 +128,7 @@ All 37 targets in `src/CMakeLists.txt:143-179` plus 2 non-CMake sources (`D8VDis
 - **Steep-slope cells (exact parity)**:
   - `d8flowdir`: Port `d8.cpp:54-100, 153-177, 359-409` verbatim: 8-neighbor nodata propagation (any nodata/border neighbor makes center nodata unless `-sfdr` imposes a valid direction), cardinal (`k=1,3,5,7`) checked before diagonal (`k=2,4,6,8`) with `dontCross` anti-crossing check (`d8.cpp:54-100`), per-row WGS84 ellipsoidal `dxc[j]`, `dyc[j]` when geographic (`tiffIO.cpp:434-445`), and slope `sd8` in `f32` (`-1.0` nodata).
   - `dinfflowdir`: Port Tarboton (1997) 8-facet `VSLOPE`/`SET2` (`dinf.cpp:286-373`) in `f64` returning `ang` (`f32`, $[0,2\pi)$, nodata `-FLT_MAX`) and `slp` (`f32`, nodata `-1.0`).
-- **Flat resolution — two modes**:
+- **Flat resolution — two modes** (*not shipped: only the TauDEM-compatible Garbrecht–Martz routing exists, with no flag*):
   - **Default fast mode (Barnes, Lehman & Mulla 2014, $O(N)$ BFS)**:
     1. Identify flat cells (`p == 0` / unresolved), label connected flat components (optional union-find for tile stitching), seed low-edge cells (flats bordering a lower cell) and high-edge cells (flats bordering a higher cell).
     2. Run **two linear $O(N_{\text{flat}})$ BFS passes** storing `u32` distances: `away_from_higher` (`h_dist`) and `toward_lower` (`l_dist`), combining into `flat_mask = 2 * l_dist + (max_h - h_dist)` (still `u32` — **never overflows** like C++ `i16` at 32,767).
@@ -127,7 +143,7 @@ All 37 targets in `src/CMakeLists.txt:143-179` plus 2 non-CMake sources (`D8VDis
 - **In-memory ($N \le 10^9$)**:
   - Store D8 as `u8` (1 B/cell) and in-degree as `u8` (1 B/cell; max 8 neighbors) — **2 B/cell** total graph state vs C++ `i16` dir + `i16` in-degree + `MPI` buffers.
   - **Parallel Kahn / Sub-Basin Partitioning**: Divide into $T_w \times T_h$ tiles (e.g., $512 \times 512$ in-RAM work units). Phase 1 runs Kahn topological sort in parallel across all tiles for cells with zero cross-tile dependencies; Phase 2 propagates boundary inflows along the coarse tile-edge DAG (or atomic `AtomicU8::fetch_sub` in-degree decrements on tile-border cells only, avoiding atomic contention on >99% interior cells).
-  - For `aread8` and `areadinf`, accumulate internally in **`f64`** (avoiding C++ TauDEM's silent integer precision loss above $2^{24} = 16,777,216$ cells in `f32`, `aread8.cpp:173`) and cast to `f32` on write (or optionally write `f64` via `--out-f64`). Provide `--compat-f32` for exact C++ `f32` rounding in parity tests.
+  - For `aread8` and `areadinf`, accumulate internally in **`f64`** (avoiding C++ TauDEM's silent integer precision loss above $2^{24} = 16,777,216$ cells in `f32`, `aread8.cpp:173`) and cast to `f32` on write (or optionally write `f64` via `--out-f64`). Provide `--compat-f32` for exact C++ `f32` rounding in parity tests. *(Not shipped: accumulation is `f32` as in TauDEM, and neither flag exists.)*
 - **Out-of-core ($N > 10^9$, e.g., 4B-cell `Tickfaw`)**: **2D Tile-Graph Flow Accumulation (Barnes 2017 / Zhou-style 2-pass)**:
   - **Pass 1 (parallel over super-tiles)**: For each tile, treat incoming perimeter cells as external sources. Run local Kahn accumulation: (a) compute local interior accumulation `A_local`, and (b) trace/propagate unit impulse or exact linear dependency from each incoming perimeter cell to outgoing perimeter cell(s) (for D8, each perimeter entry exits at most 1 perimeter cell — $O(P_{\text{tile}})$ sparse map!; for Dinf, sparse CSR weights on the tile perimeter).
   - **Global Perimeter Solve**: Topologically sort the inter-tile perimeter graph (~$4\text{M}$ edges for 4B cells) in RAM to compute exact incoming accumulation at every tile perimeter cell.
@@ -197,6 +213,11 @@ A standard HEC-RAS watershed/HAND workflow chains 4–6 tools (`pitremove -> d8f
   - Expected savings: **40–60% total wall-time reduction** on $10^8$–$10^9$ cell runs by eliminating intermediate DEFLATE encode/decode stages.
 
 ### 3.5 Drop-In TauDEM CLI Compatibility
+
+*Proposal only. The shipped CLI has no `argv[0]` dispatch, no simple usage and
+none of the long flags below except `--tile-size`, `--scratch-dir` and
+`--profile-json`. See the [command reference](../../rust/README.md).*
+
 - Single multicall binary `taudem` dispatching by `argv[0]` basename (so thin symlinks/hardlinks/wrappers named `pitremove.exe`, `d8flowdir.exe`, `aread8.exe`, etc. work identically in existing batch/Python/QGIS/ArcGIS/HEC-RAS scripts) OR subcommand (`taudem pitremove ...`).
 - Supports **both** TauDEM invocation styles:
   1. **Simple Usage** (`pitremove logan.tif`): derives default output names via TauDEM's exact `nameadd()` suffix rules (`commonLib.cpp:477-504`: `fel`, `p`, `sd8`, `ang`, `slp`, `ad8`, `sca`, `src`, `ord`, `w`, `net.shp`, `tree.dat`, `coord.dat`, `dd`, etc.).
