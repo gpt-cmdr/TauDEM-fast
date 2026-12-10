@@ -8,7 +8,8 @@
   memory and matches C++ TauDEM 5.5.0 bit for bit on Logan and a flat 1 m
   USGS 3DEP window for all 24 method, statistic and edge-check combinations,
   with and without weights, against C++ at 1 and 4 MPI ranks
-  (`bench/results/dinfdistdown-hand-2026-12.md`).
+  (`bench/results/dinfdistdown-hand-2026-12.md`). Contributed by Housem
+  Daaji ([@housemdaaji](https://github.com/housemdaaji)) in #13.
 
 ## v0.1.2
 
