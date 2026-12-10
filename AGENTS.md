@@ -12,8 +12,8 @@ published as `taudem-fast`.
 
 - `rust/`: the engine (crate `taudem-fast`, library `taudem_fast`, executable
   `taudem-fast`). It ports `pitremove`, `d8flowdir`, `aread8`, `threshold`,
-  `streamnet`, `dinfflowdir` and `areadinf`, and adds `pipeline`, `delineate`,
-  `polygonize` and `edge-qa`. One multithreaded process, no MPI, no GDAL.
+  `streamnet`, `dinfflowdir`, `areadinf` and `dinfdistdown`, and adds
+  `pipeline`, `delineate`, `polygonize` and `edge-qa`. One multithreaded process, no MPI, no GDAL.
 - `src/`: upstream C++ TauDEM, kept buildable as the reference implementation
   (`cmake -S src -B build && cmake --build build -j`). Do not change its
   algorithms here; upstream fixes belong in `dtarb/TauDEM`.

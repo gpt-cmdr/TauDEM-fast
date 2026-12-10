@@ -62,6 +62,7 @@ See the [Rust command reference](rust/README.md) for flags and
 | `streamnet` | Extract links, Strahler order and watershed labels. Use `--emulate-ranks N` to match link numbering and record order for a given MPI rank count. The standalone command runs in memory. |
 | `dinfflowdir` | Calculate D-infinity flow angles and slopes. |
 | `areadinf` | Accumulate D-infinity specific catchment area. Weight grids are supported. Outlet filtering (`-o`) is pending. |
+| `dinfdistdown` | Measure the distance down to the stream along D-infinity flow paths (horizontal, vertical, Pythagoras or surface; average, maximum or minimum). `-m ave v` is Height Above Nearest Drainage (HAND). Runs in memory. |
 | `delineate` | Run the full D8 or D-infinity delineation workflow and write COGs, GeoParquet, and QA JSON. D8 still defines the stream network and catchment labels in D-infinity mode. |
 | `pipeline` | Fuse raster stages and write the requested intermediate rasters or COGs. |
 | `polygonize` | Build catchment polygons, stream and outlet GeoParquet, and QA from existing TauDEM outputs. |
