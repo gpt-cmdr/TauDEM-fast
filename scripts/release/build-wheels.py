@@ -49,6 +49,42 @@ LICENSE_FILES: tuple[tuple[str, Path], ...] = (
         "licenses/taudem-fast-terrio/NOTICE",
         ROOT / "licenses" / "taudem-fast-terrio" / "NOTICE",
     ),
+    (
+        "licenses/lz4_flex-0.14.2/LICENSE",
+        ROOT / "licenses" / "lz4_flex-0.14.2" / "LICENSE",
+    ),
+    (
+        "licenses/snap-1.1.2/COPYING",
+        ROOT / "licenses" / "snap-1.1.2" / "COPYING",
+    ),
+    (
+        "licenses/arrow-59.3.3/NOTICE.txt",
+        ROOT / "licenses" / "arrow-59.3.3" / "NOTICE.txt",
+    ),
+    (
+        "licenses/arrow-array-59.3.3/LICENSE-MIT",
+        ROOT / "licenses" / "arrow-array-59.3.3" / "LICENSE-MIT",
+    ),
+    (
+        "licenses/brotli-8.0.4/LICENSE.BSD-3-Clause",
+        ROOT / "licenses" / "brotli-8.0.4" / "LICENSE.BSD-3-Clause",
+    ),
+    (
+        "licenses/brotli-8.0.4/LICENSE.MIT",
+        ROOT / "licenses" / "brotli-8.0.4" / "LICENSE.MIT",
+    ),
+    (
+        "licenses/encoding_rs-0.8.44/COPYRIGHT",
+        ROOT / "licenses" / "encoding_rs-0.8.44" / "COPYRIGHT",
+    ),
+    (
+        "licenses/encoding_rs-0.8.44/LICENSE-WHATWG",
+        ROOT / "licenses" / "encoding_rs-0.8.44" / "LICENSE-WHATWG",
+    ),
+    (
+        "licenses/jpeg-encoder-0.7.1/LICENSE-IJG",
+        ROOT / "licenses" / "jpeg-encoder-0.7.1" / "LICENSE-IJG",
+    ),
 )
 
 TARGETS = {
@@ -84,11 +120,18 @@ def read_member(archive: Path, kind: str, member: str) -> dict[str, bytes]:
     required = {member, "LICENSE", "UPSTREAM-LICENSE.txt", "SOURCE.txt"}
     wanted = required | {rel for rel, _ in LICENSE_FILES}
     out: dict[str, bytes] = {}
+    seen: dict[str, str] = {}
     if kind == "zip":
         with zipfile.ZipFile(archive) as z:
             for zi in z.infolist():
                 if not zi.is_dir():
                     norm = _normalize_member_name(zi.filename)
+                    if norm in seen:
+                        sys.exit(
+                            f"{archive.name}: duplicate normalized member {norm!r} "
+                            f"({seen[norm]!r} and {zi.filename!r})"
+                        )
+                    seen[norm] = zi.filename
                     if norm in wanted:
                         out[norm] = z.read(zi)
     else:
@@ -96,6 +139,12 @@ def read_member(archive: Path, kind: str, member: str) -> dict[str, bytes]:
             for m in t.getmembers():
                 if m.isfile():
                     norm = _normalize_member_name(m.name)
+                    if norm in seen:
+                        sys.exit(
+                            f"{archive.name}: duplicate normalized member {norm!r} "
+                            f"({seen[norm]!r} and {m.name!r})"
+                        )
+                    seen[norm] = m.name
                     if norm in wanted:
                         extracted = t.extractfile(m)
                         if extracted is not None:

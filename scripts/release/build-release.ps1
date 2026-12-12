@@ -69,6 +69,15 @@ $files = [ordered]@{
     'THIRD_PARTY_NOTICES.md' = Join-Path $root 'THIRD_PARTY_NOTICES.md'
     'licenses/taudem-fast-terrio/LICENSE' = Join-Path $root 'licenses/taudem-fast-terrio/LICENSE'
     'licenses/taudem-fast-terrio/NOTICE' = Join-Path $root 'licenses/taudem-fast-terrio/NOTICE'
+    'licenses/lz4_flex-0.14.2/LICENSE' = Join-Path $root 'licenses/lz4_flex-0.14.2/LICENSE'
+    'licenses/snap-1.1.2/COPYING' = Join-Path $root 'licenses/snap-1.1.2/COPYING'
+    'licenses/arrow-59.3.3/NOTICE.txt' = Join-Path $root 'licenses/arrow-59.3.3/NOTICE.txt'
+    'licenses/arrow-array-59.3.3/LICENSE-MIT' = Join-Path $root 'licenses/arrow-array-59.3.3/LICENSE-MIT'
+    'licenses/brotli-8.0.4/LICENSE.BSD-3-Clause' = Join-Path $root 'licenses/brotli-8.0.4/LICENSE.BSD-3-Clause'
+    'licenses/brotli-8.0.4/LICENSE.MIT' = Join-Path $root 'licenses/brotli-8.0.4/LICENSE.MIT'
+    'licenses/encoding_rs-0.8.44/COPYRIGHT' = Join-Path $root 'licenses/encoding_rs-0.8.44/COPYRIGHT'
+    'licenses/encoding_rs-0.8.44/LICENSE-WHATWG' = Join-Path $root 'licenses/encoding_rs-0.8.44/LICENSE-WHATWG'
+    'licenses/jpeg-encoder-0.7.1/LICENSE-IJG' = Join-Path $root 'licenses/jpeg-encoder-0.7.1/LICENSE-IJG'
     'taudem-fast.exe' = $exe
 }
 try {
