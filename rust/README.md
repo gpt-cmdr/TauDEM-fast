@@ -53,8 +53,9 @@ defaults to 100 and is parsed in Float32 as in TauDEM.
 All inputs and outputs are GeoTIFF. The first band is used. An input's
 geotransform comes from the first of these that holds one, as in GDAL and C++
 TauDEM: `<input>.aux.xml`, the TIFF tags, a world file beside the input (`.tfw`,
-`.tifw` or `.wld`). Without tags, an invalid sidecar or a MapInfo `.tab`
-registration is an error. Outputs carry the geotransform in their tags.
+`.tifw` or `.wld`). Without tags, an invalid, incomplete or unreadable sidecar
+or a MapInfo `.tab` registration is an error. With tags, an incomplete or
+unreadable `.aux.xml` is ignored, as in GDAL. Outputs carry the geotransform in their tags.
 
 Output nodata values are `-3e38` for Float32 fel, `-32768` for Int16 p and
 src, and `-1` for Float32 sd8 and ad8. D8 direction is 1 east, increasing counterclockwise.

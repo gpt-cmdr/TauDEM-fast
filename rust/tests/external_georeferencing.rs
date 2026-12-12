@@ -221,6 +221,28 @@ fn unusable_sidecars_are_refused() {
     );
     std::fs::remove_file(dir.join("dem.tif.aux.xml")).unwrap();
 
+    // An incomplete .aux.xml is not loaded, as in GDAL: an error without
+    // tags, the world file when there is one, the tags when they hold one.
+    let truncated = "<PAMDataset><GeoTransform>0,1,0,0,0,-1";
+    std::fs::write(dir.join("dem.tif.aux.xml"), truncated).unwrap();
+    refused(
+        &dir,
+        &args,
+        "fel.tif",
+        "dem.tif.aux.xml is not a complete PAM XML document",
+    );
+    std::fs::write(dir.join("dem.tfw"), WORLD).unwrap();
+    ok(&dir, &args);
+    assert_eq!(geo_transform(&dir.join("fel.tif")), TRANSFORM);
+    std::fs::remove_file(dir.join("dem.tfw")).unwrap();
+    std::fs::remove_file(dir.join("dem.tif.aux.xml")).unwrap();
+    std::fs::remove_file(dir.join("fel.tif")).unwrap();
+    std::fs::write(dir.join("tagged.tif.aux.xml"), truncated).unwrap();
+    ok(&dir, &["pitremove", "-z", "tagged.tif", "-fel", "fel.tif"]);
+    assert_eq!(geo_transform(&dir.join("fel.tif")), TRANSFORM);
+    std::fs::remove_file(dir.join("tagged.tif.aux.xml")).unwrap();
+    std::fs::remove_file(dir.join("fel.tif")).unwrap();
+
     std::fs::write(
         dir.join("dem.tab"),
         "Definition Table\n  File \"dem.tif\"\n  Type \"RASTER\"\n  \
@@ -348,4 +370,23 @@ fn every_tool_gives_the_bytes_of_internally_georeferenced_inputs() {
             );
         }
     }
+}
+
+/// A sidecar that cannot be read does not stop a GeoTIFF with tags from
+/// opening. Windows lets a test lock a file against reading.
+#[cfg(windows)]
+#[test]
+fn unreadable_pam_leaves_the_tags_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = directory("georef_unreadable");
+    let crs = bare_dem(&dir);
+    write_pam(&dir.join("tagged.tif"), &crs, "");
+    let _lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join("tagged.tif.aux.xml"))
+        .unwrap();
+    ok(&dir, &["pitremove", "-z", "tagged.tif", "-fel", "fel.tif"]);
+    assert_eq!(geo_transform(&dir.join("fel.tif")), TRANSFORM);
 }

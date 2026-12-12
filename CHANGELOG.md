@@ -18,8 +18,11 @@
   TauDEM, takes it: `.aux.xml`, then the TIFF tags, then the world file
   (`.tfw`, `.tifw` or `.wld`). A sidecar that is present but invalid, or a
   MapInfo `.tab` registration, is an error when nothing else gives the
-  geotransform. Outputs change for a GeoTIFF with geotransform tags only if its
-  `.aux.xml` holds a different geotransform, which now wins as in GDAL.
+  geotransform. An incomplete or unreadable `.aux.xml` is ignored when the
+  tags hold a geotransform, as in GDAL. Outputs change for a GeoTIFF with
+  geotransform tags only if its `.aux.xml` holds a different geotransform,
+  which now wins as in GDAL. Parity with GDAL 3.12.1 and C++ TauDEM 5.3.7:
+  `bench/results/external-georeferencing-2026-12.md`.
 
 ## v0.1.2
 

@@ -15,23 +15,35 @@ use crate::io::Result;
 /// or `None` when its own tags (or nothing) give it.
 ///
 /// `internal` tells whether the tags hold a geotransform. Without one, a
-/// sidecar that is present but unusable is an error: continuing on the
-/// unit-pixel grid would give wrong cell sizes and locations.
+/// sidecar that is present but unusable (unreadable, incomplete or invalid)
+/// is an error: continuing on the unit-pixel grid would give wrong cell sizes
+/// and locations. With one, the tags are used, as GDAL ignores such a sidecar.
 pub fn external_geo_transform(path: &Path, internal: bool) -> Result<Option<[f64; 6]>> {
     if terrio::config::sidecars_disabled() || !path.is_file() {
         return Ok(None);
     }
-    let mut unusable = None;
+    // Why the first sidecar found could not be used.
+    let mut unusable: Option<String> = None;
 
     let mut pam = path.as_os_str().to_owned();
     pam.push(".aux.xml");
     let pam = PathBuf::from(pam);
-    if pam.is_file()
-        && let Some(text) = pam_geo_transform(&read(&pam)?)
-    {
-        match parse_pam_geo_transform(text) {
-            Some(transform) => return Ok(Some(transform)),
-            None => unusable = Some(pam),
+    if pam.is_file() {
+        match read(&pam) {
+            Ok(xml) => match pam_geo_transform(&xml) {
+                Some(Some(text)) => match parse_pam_geo_transform(text) {
+                    Some(transform) => return Ok(Some(transform)),
+                    None => unusable = Some(invalid(&pam)),
+                },
+                Some(None) => {}
+                None => {
+                    unusable = Some(format!(
+                        "{} is not a complete PAM XML document",
+                        pam.display()
+                    ))
+                }
+            },
+            Err(error) => unusable = Some(error.to_string()),
         }
     }
     if internal {
@@ -39,7 +51,7 @@ pub fn external_geo_transform(path: &Path, internal: bool) -> Result<Option<[f64
     }
 
     if let Some(tab) = sibling(path, "tab")?
-        && has_tab_control_points(&read(&tab)?)
+        && read(&tab).is_ok_and(|text| has_tab_control_points(&text))
     {
         return Err(format!(
             "{} has no internal geotransform and is georeferenced by {}, which is not supported; \
@@ -52,21 +64,27 @@ pub fn external_geo_transform(path: &Path, internal: bool) -> Result<Option<[f64
 
     for extension in world_file_extensions(path) {
         if let Some(world) = sibling(path, &extension)? {
-            match parse_world_file(&read(&world)?) {
-                Some(transform) => return Ok(Some(transform)),
-                None => unusable = unusable.or(Some(world)),
+            match read(&world) {
+                Ok(text) => match parse_world_file(&text) {
+                    Some(transform) => return Ok(Some(transform)),
+                    None => unusable = unusable.or_else(|| Some(invalid(&world))),
+                },
+                Err(error) => unusable = unusable.or_else(|| Some(error.to_string())),
             }
         }
     }
     match unusable {
-        Some(sidecar) => Err(format!(
-            "{} has no internal geotransform and {} does not hold a valid one",
-            path.display(),
-            sidecar.display()
+        Some(reason) => Err(format!(
+            "{} has no internal geotransform and {reason}",
+            path.display()
         )
         .into()),
         None => Ok(None),
     }
+}
+
+fn invalid(sidecar: &Path) -> String {
+    format!("{} does not hold a valid one", sidecar.display())
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -155,10 +173,13 @@ fn finite(text: &str) -> Option<f64> {
 }
 
 /// The text of `<GeoTransform>` directly below the `<PAMDataset>` root, not
-/// one of a nested subdataset.
-fn pam_geo_transform(xml: &str) -> Option<&str> {
+/// one of a nested subdataset: `Some(None)` when there is none, and `None`
+/// when the document is not complete (an unclosed or mismatched element, or a
+/// root other than `<PAMDataset>`), which GDAL does not load.
+fn pam_geo_transform(xml: &str) -> Option<Option<&str>> {
     let mut rest = xml;
-    let mut depth = 0usize;
+    let mut open: Vec<&str> = Vec::new();
+    let mut found = None;
     while let Some(start) = rest.find('<') {
         rest = &rest[start..];
         let special = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
@@ -171,15 +192,29 @@ fn pam_geo_transform(xml: &str) -> Option<&str> {
         let end = rest.find('>')?;
         let tag = &rest[1..end];
         rest = &rest[end + 1..];
-        if tag.starts_with('/') {
-            depth = depth.checked_sub(1)?;
-        } else if !tag.starts_with('!') && !tag.ends_with('/') {
-            let name = tag.split_whitespace().next()?;
-            match depth {
-                0 if name != "PAMDataset" => return None,
-                1 if name == "GeoTransform" => return rest.split('<').next(),
-                _ => depth += 1,
+        if let Some(name) = tag.strip_prefix('/') {
+            if open.pop()? != name.trim_end() {
+                return None;
             }
+            if open.is_empty() {
+                return Some(found);
+            }
+        } else if !tag.starts_with('!') {
+            let empty = tag.ends_with('/');
+            let name = tag.trim_end_matches('/').split_whitespace().next()?;
+            if open.is_empty() && name != "PAMDataset" {
+                return None;
+            }
+            if empty {
+                if open.is_empty() {
+                    return Some(None);
+                }
+                continue;
+            }
+            if open.len() == 1 && name == "GeoTransform" && found.is_none() {
+                found = rest.split('<').next();
+            }
+            open.push(name);
         }
     }
     None
@@ -242,12 +277,33 @@ mod tests {
                    <SRS dataAxisToSRSAxisMapping=\"1,2\">PROJCS[]</SRS><Empty/>\
                    <GeoTransform>  5.0e+05, 1.0e+01, 0, 1.8e+06, 0, -1.0e+01</GeoTransform></PAMDataset>";
         assert_eq!(
-            pam_geo_transform(xml).and_then(parse_pam_geo_transform),
+            pam_geo_transform(xml)
+                .flatten()
+                .and_then(parse_pam_geo_transform),
             Some([500_000.0, 10.0, 0.0, 1_800_000.0, 0.0, -10.0])
         );
         let nested = "<PAMDataset><Subdataset name=\"2\"><PAMDataset><GeoTransform>0,1,0,0,0,1\
                       </GeoTransform></PAMDataset></Subdataset></PAMDataset>";
-        assert_eq!(pam_geo_transform(nested), None);
+        assert_eq!(pam_geo_transform(nested), Some(None));
+        assert_eq!(pam_geo_transform("<PAMDataset/>"), Some(None));
         assert_eq!(parse_pam_geo_transform("0,1,0,0,0"), None);
+    }
+
+    #[test]
+    fn incomplete_pam_is_not_loaded() {
+        for bad in [
+            "<PAMDataset><GeoTransform>0,1,0,0,0,-1",
+            "<PAMDataset><GeoTransform>0,1,0,0,0,-1</GeoTransform>",
+            "<PAMDataset><GeoTransform>0,1,0,0,0,-1</SRS></PAMDataset>",
+            "<Other><GeoTransform>0,1,0,0,0,-1</GeoTransform></Other>",
+        ] {
+            assert_eq!(pam_geo_transform(bad).flatten(), None, "{bad:?}");
+        }
+        assert_eq!(
+            pam_geo_transform(
+                "<PAMDataset><GeoTransform>0,1,0,0,0,-1</GeoTransform ></PAMDataset>"
+            ),
+            Some(Some("0,1,0,0,0,-1"))
+        );
     }
 }
