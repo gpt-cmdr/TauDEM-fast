@@ -51,8 +51,13 @@ Mulla (2014), Barnes (2016), and Barnes (2017) as documented in
   - [`licenses/taudem-fast-terrio/LICENSE`](licenses/taudem-fast-terrio/LICENSE)
     (also byte-for-byte identical to `terrio-crs` `0.3.1`'s `LICENSE`)
   - [`licenses/taudem-fast-terrio/NOTICE`](licenses/taudem-fast-terrio/NOTICE)
-    (includes every attribution section from `terrio-crs` `0.3.1`'s `NOTICE`
-    together with the full verbatim `Apache License, Version 2.0` text)
+    (carries the general EPSG Geodetic Parameter Dataset attribution and the
+    full verbatim `Apache License, Version 2.0` text; `terrio-crs` `0.3.1`'s
+    dedicated `NOTICE` additionally attributes its compile-time-embedded
+    `data/datum_anchor_epochs.tsv` table to the EPSG Geodetic Parameter Dataset
+    owned by IOGP, derived through PROJ `9.9.0`'s database under the EPSG
+    Dataset Terms of Use, <https://epsg.org/terms-of-use.html> — not the EPSG
+    Dataset itself and not endorsed by IOGP)
 
 ### Capabilities and Features Compiled by `TauDEM-fast`
 
@@ -237,9 +242,10 @@ warranty disclaimer reproduced below:
   (<https://github.com/iShape-Rust>):
   `Copyright (c) 2023 iShape-Rust`, `Copyright (c) 2024 iShape-Rust` (Nail Sharipov)
 - `libm` `0.2.16` (<https://github.com/rust-lang/compiler-builtins>):
-  `Copyright (c) 2018 Jorge Aparicio` and `rust-lang/libm` contributors (Sun
-  Microsystems `fdlibm` notices are reproduced in
-  [`licenses/taudem-fast-terrio/NOTICE`](licenses/taudem-fast-terrio/NOTICE))
+  `Copyright (c) 2018 Jorge Aparicio` and `rust-lang/libm` contributors (see
+  the verbatim `libm` third-party attribution and `exp2` BSD-2-Clause notice
+  reproduced below; Sun Microsystems `fdlibm` `atan`/`atan2` notices also
+  appear in [`licenses/taudem-fast-terrio/NOTICE`](licenses/taudem-fast-terrio/NOTICE))
 - `lz4_flex` `0.11.7`, `0.13.2`, `0.14.2` (<https://github.com/pseitz/lz4_flex>):
   `Copyright (c) 2020 Pascal Seitz` (verbatim file:
   [`licenses/lz4_flex-0.14.2/LICENSE`](licenses/lz4_flex-0.14.2/LICENSE))
@@ -293,4 +299,71 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### `libm` `0.2.16` Third-Party Attributions & `exp2` Notice
+
+`i_float` `1.16.0` invokes `libm::exp2` on both compiled release targets. The
+applicable third-party copyright attributions from locked `libm` `0.2.16`
+(`LICENSE.txt`) and the complete BSD-2-Clause notice from `src/math/exp2.rs`
+are reproduced verbatim below:
+
+```text
+This Rust library contains the following copyrights:
+
+    Copyright (c) 2018 Jorge Aparicio
+
+Portions of this software are derived from third-party works licensed under
+terms compatible with the above MIT license:
+
+* musl libc https://www.musl-libc.org/. This library contains the following
+  copyright:
+
+      Copyright © 2005-2020 Rich Felker, et al.
+
+* The CORE-MATH project https://core-math.gitlabpages.inria.fr/. CORE-MATH
+  routines are available under the MIT license on a per-file basis.
+
+The musl libc COPYRIGHT file also includes the following notice relevant to
+math portions of the library:
+
+------------------------------------------------------------------------------
+Much of the math library code (src/math/* and src/complex/*) is
+Copyright © 1993,2004 Sun Microsystems or
+Copyright © 2003-2011 David Schultz or
+Copyright © 2003-2009 Steven G. Kargl or
+Copyright © 2003-2009 Bruce D. Evans or
+Copyright © 2008 Stephen L. Moshier or
+Copyright © 2017-2018 Arm Limited
+and labelled as such in comments in the individual source files. All
+have been licensed under extremely permissive terms.
+------------------------------------------------------------------------------
+```
+
+```text
+origin: FreeBSD /usr/src/lib/msun/src/s_exp2.c
+
+Copyright (c) 2005 David Schultz <das@FreeBSD.ORG>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
 ```
