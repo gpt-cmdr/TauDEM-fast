@@ -65,6 +65,10 @@ $tempArchive = "$archive.$([Guid]::NewGuid().ToString('N')).tmp"
 $files = [ordered]@{
     'LICENSE' = Join-Path $root 'LICENSE'
     'UPSTREAM-LICENSE.txt' = Join-Path $root 'license.txt'
+    'license.txt' = Join-Path $root 'license.txt'
+    'THIRD_PARTY_NOTICES.md' = Join-Path $root 'THIRD_PARTY_NOTICES.md'
+    'licenses/taudem-fast-terrio/LICENSE' = Join-Path $root 'licenses/taudem-fast-terrio/LICENSE'
+    'licenses/taudem-fast-terrio/NOTICE' = Join-Path $root 'licenses/taudem-fast-terrio/NOTICE'
     'taudem-fast.exe' = $exe
 }
 try {

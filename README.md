@@ -205,6 +205,21 @@ See the [CMake targets](src/CMakeLists.txt) and
 [port inventory](docs/rust-port/SCOPE.md).
 The binary archives contain the Rust engine.
 
+## License and attribution
+
+TauDEM-fast is a Rust port of [TauDEM](https://github.com/dtarb/TauDEM) by
+David Tarboton, Utah State University, and is distributed under `GPL-3.0-only`
+(see [LICENSE](LICENSE), [GPLv3license.txt](GPLv3license.txt), and the upstream
+TauDEM notice in [license.txt](license.txt)).
+
+Third-party dependency attributions — including `taudem-fast-terrio`
+(`MIT AND MPL-2.0 AND Apache-2.0`, compiled with the `geotiff` and `parquet`
+features) and its verbatim [LICENSE](licenses/taudem-fast-terrio/LICENSE) and
+[NOTICE](licenses/taudem-fast-terrio/NOTICE) under
+[licenses/taudem-fast-terrio/](licenses/taudem-fast-terrio/) — are documented
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled in the release
+archives and PyPI wheels.
+
 ---
 
 # TauDEM
@@ -1063,7 +1078,7 @@ We welcome contributions to TauDEM!
 
 ## 📄 License
 
-TauDEM is licensed under the GNU General Public License v3.0. See [GPLv3license.txt](GPLv3license.txt) for details.
+TauDEM is licensed under the GNU General Public License v3.0. See [GPLv3license.txt](GPLv3license.txt) and [license.txt](license.txt) for details, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (with [licenses/taudem-fast-terrio/](licenses/taudem-fast-terrio/)) for third-party notices bundled with TauDEM-fast.
 
 ---
 
