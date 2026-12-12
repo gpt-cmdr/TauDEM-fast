@@ -139,11 +139,16 @@ required for `v`, `p` and `s`. `-wg` weights the horizontal step; like C++
 TauDEM, `v` ignores it. `-nc` keeps cells whose path leaves the grid or meets
 nodata. Output nodata is TauDEM's `MISSINGFLOAT` (-3.4028235e38).
 
-The command runs in memory only. It accepts `--mode auto|in-memory` and
-`--max-memory`, and refuses a raster whose estimated working set (18 to 30
-bytes per cell, by method, plus 48 MiB) exceeds the budget. It matches C++
-TauDEM 5.5.0 bit for bit for every `-m` combination, with and without `-nc` and `-wg`, against C++ runs at
-1 and 4 MPI ranks (`bench/results/dinfdistdown-hand-2026-12.md`).
+The command runs in memory only. It runs on `RAYON_NUM_THREADS` threads
+without global steps: a cell is computed as soon as the last cell it drains to
+is done, and busy threads hand work to idle ones. The result does not depend
+on the thread count. It accepts `--mode auto|in-memory` and `--max-memory`, and
+refuses a raster whose estimated working set (26 to 42 bytes per cell, by
+method, plus 48 MiB) exceeds the budget. It matches C++ TauDEM 5.5.0 bit for
+bit for every `-m` combination, with and without `-nc` and `-wg`, against C++
+runs at 1 and 4 MPI ranks (`bench/results/dinfdistdown-hand-2026-12.md`), and
+at every thread count tested, 1 to 32
+(`bench/results/dinfdistdown-parallel-2026-12.md`).
 
 ## Catchment polygons, GeoParquet and coverage QA
 
