@@ -165,6 +165,26 @@ Other methods, one run, compute in seconds, C++ at 24 ranks against
 taudem-fast at 32 threads: `ave h -nc` 12.23 / 1.43, `max p -wg` 14.62 /
 1.80, `min s -nc -wg` 13.86 / 1.65.
 
+### Against the previous driver, on plain x86
+
+The parallel driver against the single-queue driver it replaces (kept as
+`dinf_dist_down_sequential`), on ordinary x86 hardware: the 2 vCPU Intel Xeon
+VM above, whole `USGS_13_n40w106` tile (116,899,344 cells), `-m ave v`, inputs
+from C++. Both drivers were run from one build that could select either
+driver (otherwise identical to this branch); times are the `dinfdistdown`
+span of `--profile-json`, two runs each, in seconds:
+
+| Threads | Previous driver | Parallel driver |
+|---:|---:|---:|
+| 1 | 26.74 / 26.63 | 10.43 / 10.57 |
+| 2 | 23.75 / 24.68 | 4.99 / 4.94 |
+
+The parallel driver is about 2.5 times faster on one thread and about 5 times
+on two. The one-thread gain was not analysed; a likely factor is that each
+task works depth-first from its own stack instead of draining one
+first-in-first-out queue, which keeps neighbouring cells in cache. The i9-13900HX
+above is also ordinary x86 (DDR5, no unified memory).
+
 ## Memory
 
 The estimate (`bytes_per_cell`) now counts the input grids (4 bytes each),
