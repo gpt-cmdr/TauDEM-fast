@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `dinfdistdown` now runs in parallel on the rayon pool (`RAYON_NUM_THREADS`),
+  without global steps: a cell is computed as soon as the last cell it drains
+  to is done, and busy threads hand work to idle ones. Results are
+  bit-identical to the single-queue driver, kept as
+  `dinf_dist_down_sequential`, at any thread count, and to C++ TauDEM 5.5.0
+  (1,869 comparisons on 7 DEMs of 1.6 M to 233.7 M cells, every `-m`
+  combination with and without `-nc` and `-wg`). HAND on a 100 M-cell 1 m DEM
+  computes in 0.53 s on 16 threads (Apple M3 Max) against 4.51 s for C++ at 16
+  MPI ranks (`bench/results/dinfdistdown-parallel-2026-12.md`). On one thread
+  it is also about 2.5 times faster than the previous driver (10.5 s against
+  26.7 s on 116.9 M cells, x86). The memory estimate rises from 18-30 to 26-42
+  bytes per cell. Contributed by Housem Daaji.
 - Add `dinfdistdown`, a port of TauDEM's DinfDistDown: distance down to the
   stream along D-infinity flow paths, with `-m ave|max|min h|v|p|s`, `-wg` and
   `-nc`. `-m ave v` gives Height Above Nearest Drainage (HAND). It runs in
