@@ -10,6 +10,16 @@
   with and without weights, against C++ at 1 and 4 MPI ranks
   (`bench/results/dinfdistdown-hand-2026-12.md`). Contributed by Housem
   Daaji ([@housemdaaji](https://github.com/housemdaaji)) in #13.
+- Fix wrong output grids for GeoTIFFs georeferenced by a file beside them
+  (#14). Every command read only the geotransform in the TIFF tags, so a DEM
+  with a `.tfw` world file or a geotransform in `.aux.xml` (GDAL's
+  `PROFILE=BASELINE`) was processed as 1 x 1 cells at the origin, with exit
+  code 0. Raster inputs now take the geotransform from where GDAL, and so C++
+  TauDEM, takes it: `.aux.xml`, then the TIFF tags, then the world file
+  (`.tfw`, `.tifw` or `.wld`). A sidecar that is present but invalid, or a
+  MapInfo `.tab` registration, is an error when nothing else gives the
+  geotransform. Outputs change for a GeoTIFF with geotransform tags only if its
+  `.aux.xml` holds a different geotransform, which now wins as in GDAL.
 
 ## v0.1.2
 

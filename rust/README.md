@@ -50,9 +50,14 @@ and, if supplied, the raw `-mask` sample is at least zero. Other valid
 cells are 0. SSA nodata propagates to the stream raster. The cutoff
 defaults to 100 and is parsed in Float32 as in TauDEM.
 
-All inputs and outputs are GeoTIFF. The first band is used. Output nodata
-values are `-3e38` for Float32 fel, `-32768` for Int16 p and src, and `-1`
-for Float32 sd8 and ad8. D8 direction is 1 east, increasing counterclockwise.
+All inputs and outputs are GeoTIFF. The first band is used. An input's
+geotransform comes from the first of these that holds one, as in GDAL and C++
+TauDEM: `<input>.aux.xml`, the TIFF tags, a world file beside the input (`.tfw`,
+`.tifw` or `.wld`). Without tags, an invalid sidecar or a MapInfo `.tab`
+registration is an error. Outputs carry the geotransform in their tags.
+
+Output nodata values are `-3e38` for Float32 fel, `-32768` for Int16 p and
+src, and `-1` for Float32 sd8 and ad8. D8 direction is 1 east, increasing counterclockwise.
 Slope is measured on the original filled surface before flat routing.
 Output uses tiled Deflate with automatic BigTIFF selection. Float32 DEMs use
 Terrio's caller-buffer read when the source and codec support it. For a strip

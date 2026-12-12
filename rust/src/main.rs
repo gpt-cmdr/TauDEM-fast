@@ -4,6 +4,7 @@ mod d8flowdir_tiled;
 mod delineate;
 mod delineate_tiled;
 mod distdown_cmd;
+mod georef;
 mod io;
 mod polygonize_cmd;
 mod sha256;
