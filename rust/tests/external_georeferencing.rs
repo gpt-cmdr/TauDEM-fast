@@ -390,3 +390,35 @@ fn unreadable_pam_leaves_the_tags_in_use() {
     ok(&dir, &["pitremove", "-z", "tagged.tif", "-fel", "fel.tif"]);
     assert_eq!(geo_transform(&dir.join("fel.tif")), TRANSFORM);
 }
+
+/// An unreadable `.tab` sidecar beside a tagless GeoTIFF must fail closed when
+/// no usable world file exists, while still allowing a valid `.tfw` fallback.
+#[cfg(windows)]
+#[test]
+fn unreadable_tab_fails_without_fallback_and_uses_world_file_when_present() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = directory("georef_unreadable_tab");
+    bare_dem(&dir);
+    let tab = dir.join("dem.tab");
+    std::fs::write(&tab, "!table\n(500000,1800000) (0,0) Label \"Pt 1\",\n").unwrap();
+    let _lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&tab)
+        .unwrap();
+
+    // Without a world file, opening the tagless GeoTIFF fails instead of silently
+    // falling back to a unit-pixel grid.
+    refused(
+        &dir,
+        &["pitremove", "-z", "dem.tif", "-fel", "fel_err.tif"],
+        "fel_err.tif",
+        "dem.tab",
+    );
+
+    // With a valid .tfw world file present, the fallback still succeeds.
+    std::fs::write(dir.join("dem.tfw"), WORLD).unwrap();
+    ok(&dir, &["pitremove", "-z", "dem.tif", "-fel", "fel_ok.tif"]);
+    assert_eq!(geo_transform(&dir.join("fel_ok.tif")), TRANSFORM);
+}

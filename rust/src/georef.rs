@@ -50,16 +50,20 @@ pub fn external_geo_transform(path: &Path, internal: bool) -> Result<Option<[f64
         return Ok(None);
     }
 
-    if let Some(tab) = sibling(path, "tab")?
-        && read(&tab).is_ok_and(|text| has_tab_control_points(&text))
-    {
-        return Err(format!(
-            "{} has no internal geotransform and is georeferenced by {}, which is not supported; \
-             write the georeferencing into the GeoTIFF (for example with gdal_translate)",
-            path.display(),
-            tab.display()
-        )
-        .into());
+    if let Some(tab) = sibling(path, "tab")? {
+        match read(&tab) {
+            Ok(text) if has_tab_control_points(&text) => {
+                return Err(format!(
+                    "{} has no internal geotransform and is georeferenced by {}, which is not supported; \
+                     write the georeferencing into the GeoTIFF (for example with gdal_translate)",
+                    path.display(),
+                    tab.display()
+                )
+                .into());
+            }
+            Ok(_) => {}
+            Err(error) => unusable = unusable.or_else(|| Some(error.to_string())),
+        }
     }
 
     for extension in world_file_extensions(path) {
@@ -189,7 +193,7 @@ fn pam_geo_transform(xml: &str) -> Option<Option<&str>> {
             rest = &rest[rest.find(close)? + close.len()..];
             continue;
         }
-        let end = rest.find('>')?;
+        let end = find_tag_end(rest)?;
         let tag = &rest[1..end];
         rest = &rest[end + 1..];
         if let Some(name) = tag.strip_prefix('/') {
@@ -212,9 +216,27 @@ fn pam_geo_transform(xml: &str) -> Option<Option<&str>> {
                 continue;
             }
             if open.len() == 1 && name == "GeoTransform" && found.is_none() {
-                found = rest.split('<').next();
+                found = if let Some(cdata) = rest.strip_prefix("<![CDATA[") {
+                    cdata.split("]]>").next()
+                } else {
+                    rest.split('<').next()
+                };
             }
             open.push(name);
+        }
+    }
+    None
+}
+
+fn find_tag_end(rest: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (i, byte) in rest.bytes().enumerate() {
+        match quote {
+            Some(q) if byte == q => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(i),
+            None => {}
         }
     }
     None
@@ -305,5 +327,24 @@ mod tests {
             ),
             Some(Some("0,1,0,0,0,-1"))
         );
+    }
+
+    #[test]
+    fn pam_handles_quoted_gt_in_attributes_and_cdata_geotransform() {
+        let quoted = "<PAMDataset><Metadata><MDI key=\"a>b\" alt='c>d'/></Metadata>\
+                      <GeoTransform>0,1,0,0,0,-1</GeoTransform></PAMDataset>";
+        assert_eq!(pam_geo_transform(quoted), Some(Some("0,1,0,0,0,-1")));
+
+        let unclosed_quote = "<PAMDataset><Metadata><MDI key=\"a>b/></Metadata>\
+                              <GeoTransform>0,1,0,0,0,-1</GeoTransform></PAMDataset>";
+        assert_eq!(pam_geo_transform(unclosed_quote), None);
+
+        let cdata =
+            "<PAMDataset><GeoTransform><![CDATA[0,1,0,0,0,-1]]></GeoTransform></PAMDataset>";
+        assert_eq!(pam_geo_transform(cdata), Some(Some("0,1,0,0,0,-1")));
+
+        let unclosed_cdata =
+            "<PAMDataset><GeoTransform><![CDATA[0,1,0,0,0,-1</GeoTransform></PAMDataset>";
+        assert_eq!(pam_geo_transform(unclosed_cdata), None);
     }
 }
