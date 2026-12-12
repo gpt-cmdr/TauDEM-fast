@@ -23,3 +23,6 @@
 
 # Linux release scripts run directly on the build host.
 /scripts/release/*.sh text eol=lf
+
+# Preserve verbatim byte-for-byte upstream third-party license/notice files across platforms.
+/licenses/** text eol=lf
