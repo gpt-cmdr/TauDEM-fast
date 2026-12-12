@@ -68,6 +68,14 @@ See the [Rust command reference](rust/README.md) for flags and
 | `polygonize` | Build catchment polygons, stream and outlet GeoParquet, and QA from existing TauDEM outputs. |
 | `edge-qa` | Report edge contamination and coverage. |
 
+Raster inputs take their geotransform from where GDAL, and so C++ TauDEM,
+takes it: `<input>.aux.xml`, then the TIFF tags, then a world file (`.tfw`,
+`.tifw` or `.wld`). For an input without geotransform tags, a sidecar that is
+present but invalid, incomplete or unreadable, or a MapInfo `.tab`
+registration, is an error and no output is written; C++ TauDEM would continue
+on 1 x 1 cells at the origin. See `rust/README.md` and
+`bench/results/external-georeferencing-2026-12.md`.
+
 ```sh
 taudem-fast delineate -z dem.tif --out products --stream-area-sqmi 1 \
   --mode tiled --max-memory 2G --max-memory-hard 4G \

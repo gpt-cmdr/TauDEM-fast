@@ -33,7 +33,11 @@ equivalence with the [taudem-fast-validation](../taudem-fast-validation/SKILL.md
   exits with an error naming the option; never strip the option to make a
   command run.
 - Inputs and outputs are GeoTIFF (first band). C++ TauDEM's other GDAL
-  formats (VRT, IMG, ESRI grid, SAGA) are not read or written.
+  formats (VRT, IMG, ESRI grid, SAGA) are not read or written. The
+  geotransform may also come from `.aux.xml` or a world file (`.tfw`,
+  `.tifw`, `.wld`) beside the input, in GDAL's order. taudem-fast 0.1.2 and
+  earlier ignore those files and exit 0 with 1 x 1 cells; with them, write
+  the georeferencing into the GeoTIFF first (`gdal_translate in.tif out.tif`).
 
 ## 2. Get the executable
 
