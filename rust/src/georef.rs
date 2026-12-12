@@ -183,7 +183,7 @@ fn finite(text: &str) -> Option<f64> {
 /// content after the root, or a root other than `<PAMDataset>`), which GDAL
 /// does not load.
 fn pam_geo_transform(xml: &str) -> Option<Option<&str>> {
-    let mut rest = xml;
+    let mut rest = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let mut open: Vec<&str> = Vec::new();
     let mut root_closed = false;
     let mut seen_geotransform = false;
@@ -226,12 +226,10 @@ fn pam_geo_transform(xml: &str) -> Option<Option<&str>> {
             }
             if open.len() == 2 && open[1] == "GeoTransform" && !seen_geotransform {
                 let payload = after_cdata[..close].trim();
-                if !payload.is_empty() {
-                    if gt_value.is_some() {
-                        gt_invalid = true;
-                    } else {
-                        gt_value = Some(payload);
-                    }
+                if gt_value.is_some() {
+                    gt_invalid = true;
+                } else {
+                    gt_value = Some(payload);
                 }
             }
             rest = &after_cdata[close + 3..];
@@ -537,6 +535,29 @@ mod tests {
         );
         assert_eq!(
             pam_geo_transform("<PAMDataset><GeoTransform/></PAMDataset>"),
+            Some(None)
+        );
+
+        // UTF-8 BOM before <PAMDataset> is accepted (GDAL parity).
+        let bom_xml =
+            "\u{feff}<PAMDataset><GeoTransform>100,10,0,200,0,-10</GeoTransform></PAMDataset>";
+        assert_eq!(pam_geo_transform(bom_xml), Some(Some("100,10,0,200,0,-10")));
+
+        // Blank/whitespace-only CDATA before valid text creates two child nodes -> absent (GDAL parity).
+        assert_eq!(
+            pam_geo_transform(
+                "<PAMDataset><GeoTransform><![CDATA[]]>100,10,0,200,0,-10</GeoTransform></PAMDataset>"
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            pam_geo_transform(
+                "<PAMDataset><GeoTransform><![CDATA[   ]]>100,10,0,200,0,-10</GeoTransform></PAMDataset>"
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            pam_geo_transform("<PAMDataset><GeoTransform><![CDATA[]]></GeoTransform></PAMDataset>"),
             Some(None)
         );
     }
