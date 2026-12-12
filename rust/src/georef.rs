@@ -177,69 +177,222 @@ fn finite(text: &str) -> Option<f64> {
 }
 
 /// The text of `<GeoTransform>` directly below the `<PAMDataset>` root, not
-/// one of a nested subdataset: `Some(None)` when there is none, and `None`
-/// when the document is not complete (an unclosed or mismatched element, or a
-/// root other than `<PAMDataset>`), which GDAL does not load.
+/// one of a nested subdataset: `Some(None)` when there is none (or it is
+/// empty/non-plain-text), and `None` when the document is malformed or
+/// incomplete (unclosed/mismatched element, malformed attribute, trailing
+/// content after the root, or a root other than `<PAMDataset>`), which GDAL
+/// does not load.
 fn pam_geo_transform(xml: &str) -> Option<Option<&str>> {
     let mut rest = xml;
     let mut open: Vec<&str> = Vec::new();
-    let mut found = None;
-    while let Some(start) = rest.find('<') {
+    let mut root_closed = false;
+    let mut seen_geotransform = false;
+    let mut found: Option<&str> = None;
+    let mut gt_value: Option<&str> = None;
+    let mut gt_invalid = false;
+
+    loop {
+        let Some(start) = rest.find('<') else {
+            if !rest.trim().is_empty() {
+                return None;
+            }
+            return if root_closed && open.is_empty() {
+                Some(found)
+            } else {
+                None
+            };
+        };
+        let text_before = &rest[..start];
+        if open.is_empty() {
+            if !text_before.trim().is_empty() {
+                return None;
+            }
+        } else if open.len() == 2 && open[1] == "GeoTransform" && !seen_geotransform {
+            let trimmed = text_before.trim();
+            if !trimmed.is_empty() {
+                if gt_value.is_some() {
+                    gt_invalid = true;
+                } else {
+                    gt_value = Some(trimmed);
+                }
+            }
+        }
+
         rest = &rest[start..];
-        let special = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
-            .into_iter()
-            .find(|(open, _)| rest.starts_with(open));
-        if let Some((_, close)) = special {
-            rest = &rest[rest.find(close)? + close.len()..];
+        if let Some(after_cdata) = rest.strip_prefix("<![CDATA[") {
+            let close = after_cdata.find("]]>")?;
+            if open.is_empty() {
+                return None;
+            }
+            if open.len() == 2 && open[1] == "GeoTransform" && !seen_geotransform {
+                let payload = after_cdata[..close].trim();
+                if !payload.is_empty() {
+                    if gt_value.is_some() {
+                        gt_invalid = true;
+                    } else {
+                        gt_value = Some(payload);
+                    }
+                }
+            }
+            rest = &after_cdata[close + 3..];
             continue;
         }
+        if let Some((_, close)) = [("<!--", "-->"), ("<?", "?>")]
+            .into_iter()
+            .find(|(prefix, _)| rest.starts_with(prefix))
+        {
+            let close_pos = rest.find(close)?;
+            if open.len() == 2 && open[1] == "GeoTransform" && !seen_geotransform {
+                gt_invalid = true;
+            }
+            rest = &rest[close_pos + close.len()..];
+            continue;
+        }
+        if rest.starts_with("<!") {
+            if root_closed {
+                return None;
+            }
+            let end = find_tag_end(rest)?;
+            rest = &rest[end + 1..];
+            continue;
+        }
+
         let end = find_tag_end(rest)?;
         let tag = &rest[1..end];
         rest = &rest[end + 1..];
         if let Some(name) = tag.strip_prefix('/') {
-            if open.pop()? != name.trim_end() {
+            let name = name.trim_end();
+            if !is_xml_name(name) || open.pop()? != name {
                 return None;
             }
-            if open.is_empty() {
-                return Some(found);
+            if open.len() == 1 && name == "GeoTransform" && !seen_geotransform {
+                seen_geotransform = true;
+                if !gt_invalid {
+                    found = gt_value.filter(|v| !v.is_empty());
+                }
             }
-        } else if !tag.starts_with('!') {
-            let empty = tag.ends_with('/');
-            let name = tag.trim_end_matches('/').split_whitespace().next()?;
+            if open.is_empty() {
+                root_closed = true;
+            }
+        } else {
+            if root_closed {
+                return None;
+            }
+            let (name, empty) = parse_open_tag(tag)?;
             if open.is_empty() && name != "PAMDataset" {
                 return None;
             }
+            if open.len() == 2 && open[1] == "GeoTransform" && !seen_geotransform {
+                gt_invalid = true;
+            }
             if empty {
                 if open.is_empty() {
-                    return Some(None);
+                    root_closed = true;
+                } else if open.len() == 1 && name == "GeoTransform" && !seen_geotransform {
+                    seen_geotransform = true;
                 }
                 continue;
             }
-            if open.len() == 1 && name == "GeoTransform" && found.is_none() {
-                found = if let Some(cdata) = rest.strip_prefix("<![CDATA[") {
-                    cdata.split("]]>").next()
-                } else {
-                    rest.split('<').next()
-                };
+            if open.len() == 1 && name == "GeoTransform" && !seen_geotransform {
+                gt_value = None;
+                gt_invalid = false;
             }
             open.push(name);
         }
     }
-    None
 }
 
 fn find_tag_end(rest: &str) -> Option<usize> {
     let mut quote: Option<u8> = None;
-    for (i, byte) in rest.bytes().enumerate() {
+    for (i, byte) in rest.bytes().enumerate().skip(1) {
         match quote {
             Some(q) if byte == q => quote = None,
             Some(_) => {}
             None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'<' => return None,
             None if byte == b'>' => return Some(i),
             None => {}
         }
     }
     None
+}
+
+fn is_xml_name_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b':' || b >= 0x80
+}
+
+fn is_xml_name_char(b: u8) -> bool {
+    is_xml_name_start(b) || b.is_ascii_digit() || b == b'-' || b == b'.'
+}
+
+fn is_xml_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && is_xml_name_start(bytes[0])
+        && bytes[1..].iter().all(|&b| is_xml_name_char(b))
+}
+
+/// Parse an XML start or empty-element tag interior (between `<` and `>`),
+/// verifying strict `name="value"` / `name='value'` attributes.
+fn parse_open_tag(tag: &str) -> Option<(&str, bool)> {
+    let (body, empty) = match tag.strip_suffix('/') {
+        Some(stripped) => (stripped, true),
+        None => (tag, false),
+    };
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && is_xml_name_char(bytes[i]) {
+        i += 1;
+    }
+    let name = &body[..i];
+    if !is_xml_name(name) {
+        return None;
+    }
+    while i < bytes.len() {
+        let ws_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i == bytes.len() {
+            break;
+        }
+        if i == ws_start {
+            return None;
+        }
+        let attr_start = i;
+        while i < bytes.len() && is_xml_name_char(bytes[i]) {
+            i += 1;
+        }
+        if !is_xml_name(&body[attr_start..i]) {
+            return None;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            return None;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
+            return None;
+        }
+        let quote = bytes[i];
+        i += 1;
+        while i < bytes.len() && bytes[i] != quote {
+            if bytes[i] == b'<' {
+                return None;
+            }
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        i += 1;
+    }
+    Some((name, empty))
 }
 
 /// Whether a `.tab` file registers an image, with lines such as
@@ -343,8 +496,48 @@ mod tests {
             "<PAMDataset><GeoTransform><![CDATA[0,1,0,0,0,-1]]></GeoTransform></PAMDataset>";
         assert_eq!(pam_geo_transform(cdata), Some(Some("0,1,0,0,0,-1")));
 
+        let cdata_indented = "<PAMDataset><GeoTransform>\n  <![CDATA[100,10,0,200,0,-10]]>\n</GeoTransform></PAMDataset>";
+        assert_eq!(
+            pam_geo_transform(cdata_indented),
+            Some(Some("100,10,0,200,0,-10"))
+        );
+
+        // Comments before or after CDATA inside <GeoTransform> prevent using PAM transform (GDAL parity).
+        let comment_before = "<PAMDataset><GeoTransform><!-- x --><![CDATA[100,10,0,200,0,-10]]></GeoTransform></PAMDataset>";
+        let comment_after = "<PAMDataset><GeoTransform><![CDATA[100,10,0,200,0,-10]]><!-- x --></GeoTransform></PAMDataset>";
+        assert_eq!(pam_geo_transform(comment_before), Some(None));
+        assert_eq!(pam_geo_transform(comment_after), Some(None));
+
         let unclosed_cdata =
             "<PAMDataset><GeoTransform><![CDATA[0,1,0,0,0,-1</GeoTransform></PAMDataset>";
         assert_eq!(pam_geo_transform(unclosed_cdata), None);
+
+        // Malformed trailing content and bare attributes reject the PAM document.
+        assert_eq!(
+            pam_geo_transform(
+                "<PAMDataset><GeoTransform>0,1,0,0,0,-1</GeoTransform></PAMDataset><Extra"
+            ),
+            None
+        );
+        assert_eq!(
+            pam_geo_transform(
+                "<PAMDataset><GeoTransform bogus>0,1,0,0,0,-1</GeoTransform></PAMDataset>"
+            ),
+            None
+        );
+
+        // Empty <GeoTransform></GeoTransform> matches <GeoTransform/> (absent, not invalid).
+        assert_eq!(
+            pam_geo_transform("<PAMDataset><GeoTransform></GeoTransform></PAMDataset>"),
+            Some(None)
+        );
+        assert_eq!(
+            pam_geo_transform("<PAMDataset><GeoTransform>   </GeoTransform></PAMDataset>"),
+            Some(None)
+        );
+        assert_eq!(
+            pam_geo_transform("<PAMDataset><GeoTransform/></PAMDataset>"),
+            Some(None)
+        );
     }
 }
