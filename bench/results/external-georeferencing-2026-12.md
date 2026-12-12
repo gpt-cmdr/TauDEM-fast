@@ -63,22 +63,20 @@ GeoTIFF leaves the tags in use. This is covered by
 
 ## Full chain on real DEMs
 
-These ran on the PR's first commit (`3aaadbe`). The change after review only
-affects `.aux.xml` files that are incomplete or unreadable, which this run did
-not contain.
-
 Logan (`Input/Base/logan.tif`) and enogeo (`Input/Geographic/enogeo.tif`)
 from TauDEM-Test-Data were rewritten with `PROFILE=BASELINE, TFW=YES`, so
 their geotransforms were only in `.tfw` and `.aux.xml`. Each step's output
 was rewritten the same way before the next step read it. The steps were
 pitremove, d8flowdir, aread8, dinfflowdir, areadinf, threshold,
 dinfdistdown `-m ave v` and streamnet. C++ ran at one MPI rank. It was a
-source build with double-precision D-infinity slopes, and 5.3.7 for
-dinfdistdown.
+source build with double-precision D-infinity slopes (MinGW-w64 GCC, GDAL
+3.13.0), and 5.3.7 for dinfdistdown. The stream threshold was 200 cells.
 
 For both DEMs, every output raster had the same cells, nodata, geotransform
-and CRS as C++. `tree.dat`, `coord.dat` and `net.shp` were byte-identical to
-5.3.7.
+and CRS as C++ (Logan 1,635,100 cells, enogeo 603,460 cells per raster, 0
+differing). `tree.dat`, `coord.dat` and `net.shp` were byte-identical to
+StreamNet 5.3.7 run on the same inputs. The source build's `coord.dat`
+differs from 5.3.7 itself, so 5.3.7 is the reference for those files.
 
 ## TauDEM-Test-Data parity
 
