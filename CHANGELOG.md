@@ -2,19 +2,49 @@
 
 ## Unreleased
 
-No change to any output.
+- Document the D-infinity contributing-area loss shared by taudem-fast
+  and C++ TauDEM. In the straight-path tests, loss reached 5.2% over
+  1,000,000 cells towards W, with zero loss towards E and S.
+- Document when C++ `inundepth` can give no depth for a forecast equal
+  to a rating-table flow. The result depends on the row and Float32
+  rounding. InunDepth remains a C++-only command.
+- Add D8 flat-routing and D-infinity accumulation tests, and correct
+  the documented CLI flags and execution modes. See
+  [TauDEM behavior](docs/upstream-behavior.md).
 
-- Document TauDEM behaviors that taudem-fast shares with C++
-  (`docs/upstream-behavior.md`): D-infinity contributing area is not conserved
-  (up to 5.2% over a 1,000,000-cell straight path towards W; 0 towards E and
-  S), and C++ `inundepth` gives no depth when the forecast flow equals a
-  rating-table flow (`bench/inundepth_boundary.py`).
-- Add invariant tests: no routing cycle or silent nodata on flat-heavy
-  terrain, and the D-infinity area losses above.
-- Fix documentation that described options which were never built
-  (`--compat-flats`, `--compat-f32`, `--out-f64` and others), mark the
-  delineation design as implemented, list `pipeline --dinf` in the command
-  reference, and correct `--help`, which said D-infinity runs only in memory.
+- `dinfdistdown` now runs in parallel on the rayon pool (`RAYON_NUM_THREADS`),
+  without global steps: a cell is computed as soon as the last cell it drains
+  to is done, and busy threads hand work to idle ones. Results are
+  bit-identical to the single-queue driver, kept as
+  `dinf_dist_down_sequential`, at any thread count, and to C++ TauDEM 5.5.0
+  (1,869 comparisons on 7 DEMs of 1.6 M to 233.7 M cells, every `-m`
+  combination with and without `-nc` and `-wg`). HAND on a 100 M-cell 1 m DEM
+  computes in 0.53 s on 16 threads (Apple M3 Max) against 4.51 s for C++ at 16
+  MPI ranks (`bench/results/dinfdistdown-parallel-2026-12.md`). On one thread
+  it is also about 2.5 times faster than the previous driver (10.5 s against
+  26.7 s on 116.9 M cells, x86). The memory estimate rises from 18-30 to 26-42
+  bytes per cell. Contributed by Housem Daaji.
+- Add `dinfdistdown`, a port of TauDEM's DinfDistDown: distance down to the
+  stream along D-infinity flow paths, with `-m ave|max|min h|v|p|s`, `-wg` and
+  `-nc`. `-m ave v` gives Height Above Nearest Drainage (HAND). It runs in
+  memory and matches C++ TauDEM 5.5.0 bit for bit on Logan and a flat 1 m
+  USGS 3DEP window for all 24 method, statistic and edge-check combinations,
+  with and without weights, against C++ at 1 and 4 MPI ranks
+  (`bench/results/dinfdistdown-hand-2026-12.md`). Contributed by Housem
+  Daaji ([@housemdaaji](https://github.com/housemdaaji)) in #13.
+- Fix wrong output grids for GeoTIFFs georeferenced by a file beside them
+  (#14). Every command read only the geotransform in the TIFF tags, so a DEM
+  with a `.tfw` world file or a geotransform in `.aux.xml` (GDAL's
+  `PROFILE=BASELINE`) was processed as 1 x 1 cells at the origin, with exit
+  code 0. Raster inputs now take the geotransform from where GDAL, and so C++
+  TauDEM, takes it: `.aux.xml`, then the TIFF tags, then the world file
+  (`.tfw`, `.tifw` or `.wld`). A sidecar that is present but invalid, or a
+  MapInfo `.tab` registration, is an error when nothing else gives the
+  geotransform. An incomplete or unreadable `.aux.xml` is ignored when the
+  tags hold a geotransform, as in GDAL. Outputs change for a GeoTIFF with
+  geotransform tags only if its `.aux.xml` holds a different geotransform,
+  which now wins as in GDAL. Parity with GDAL 3.12.1 and C++ TauDEM 5.3.7:
+  `bench/results/external-georeferencing-2026-12.md`.
 
 ## v0.1.2
 

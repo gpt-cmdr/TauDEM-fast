@@ -71,6 +71,17 @@ def find_mpiexec(cli: str | None = None) -> str:
     sys.exit("mpiexec not found: pass --mpiexec or set MPIEXEC")
 
 
+def cpp_executable(folder: Path, name: str) -> str:
+    """Find a C++ TauDEM executable from the installer or a CMake build."""
+    extensions = (".exe", "") if IS_WINDOWS else ("", ".exe")
+    for spelling in (name, name.lower()):
+        for ext in extensions:
+            path = folder / (spelling + ext)
+            if path.is_file():
+                return str(path)
+    raise FileNotFoundError(f"{name} not found in {folder}")
+
+
 @dataclass
 class Impl:
     """One implementation under test.
@@ -121,14 +132,6 @@ class Impl:
             return None
         return t.get("cpp") if self.kind == "cpp" else t.get("rs")
 
-    def _cpp_exe(self, name: str) -> str:
-        for n in (name, name.lower()):
-            for ext in ((".exe", "") if IS_WINDOWS else ("", ".exe")):
-                p = self.path / (n + ext)
-                if p.exists():
-                    return str(p)
-        raise FileNotFoundError(f"{name} not found in {self.path}")
-
     def command(self, tool: str, argv: list[str], ranks: int) -> tuple[list[str], dict]:
         """Return (argv list, env) for one tool invocation."""
         name = self._tool_name(tool)
@@ -137,7 +140,7 @@ class Impl:
         env = dict(os.environ)
         env.update(self.extra_env)
         if self.kind == "cpp":
-            return [self.mpiexec, "-n", str(ranks), self._cpp_exe(name), *argv], env  # type: ignore[list-item]
+            return [self.mpiexec, "-n", str(ranks), cpp_executable(self.path, name), *argv], env  # type: ignore[list-item]
         rs = self.tools_cfg.get("rs", {})
         cmd = [str(self.path), name, *argv]
         rank_flag = self.tools_cfg["tools"][tool].get("rs_ranks_flag")

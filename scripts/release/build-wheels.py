@@ -27,13 +27,65 @@ import re
 import sys
 import tarfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 NAME = "taudem-fast"
 DIST = "taudem_fast"
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "python" / "taudem_fast"
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
+
+# (path inside <dist-info>/licenses/ and release archives, repository source path)
+LICENSE_FILES: tuple[tuple[str, Path], ...] = (
+    ("LICENSE", ROOT / "LICENSE"),
+    ("UPSTREAM-LICENSE.txt", ROOT / "license.txt"),
+    ("license.txt", ROOT / "license.txt"),
+    ("THIRD_PARTY_NOTICES.md", ROOT / "THIRD_PARTY_NOTICES.md"),
+    (
+        "licenses/taudem-fast-terrio/LICENSE",
+        ROOT / "licenses" / "taudem-fast-terrio" / "LICENSE",
+    ),
+    (
+        "licenses/taudem-fast-terrio/NOTICE",
+        ROOT / "licenses" / "taudem-fast-terrio" / "NOTICE",
+    ),
+    (
+        "licenses/lz4_flex-0.14.2/LICENSE",
+        ROOT / "licenses" / "lz4_flex-0.14.2" / "LICENSE",
+    ),
+    (
+        "licenses/snap-1.1.2/COPYING",
+        ROOT / "licenses" / "snap-1.1.2" / "COPYING",
+    ),
+    (
+        "licenses/arrow-59.3.3/NOTICE.txt",
+        ROOT / "licenses" / "arrow-59.3.3" / "NOTICE.txt",
+    ),
+    (
+        "licenses/arrow-array-59.3.3/LICENSE-MIT",
+        ROOT / "licenses" / "arrow-array-59.3.3" / "LICENSE-MIT",
+    ),
+    (
+        "licenses/brotli-8.0.4/LICENSE.BSD-3-Clause",
+        ROOT / "licenses" / "brotli-8.0.4" / "LICENSE.BSD-3-Clause",
+    ),
+    (
+        "licenses/brotli-8.0.4/LICENSE.MIT",
+        ROOT / "licenses" / "brotli-8.0.4" / "LICENSE.MIT",
+    ),
+    (
+        "licenses/encoding_rs-0.8.44/COPYRIGHT",
+        ROOT / "licenses" / "encoding_rs-0.8.44" / "COPYRIGHT",
+    ),
+    (
+        "licenses/encoding_rs-0.8.44/LICENSE-WHATWG",
+        ROOT / "licenses" / "encoding_rs-0.8.44" / "LICENSE-WHATWG",
+    ),
+    (
+        "licenses/jpeg-encoder-0.7.1/LICENSE-IJG",
+        ROOT / "licenses" / "jpeg-encoder-0.7.1" / "LICENSE-IJG",
+    ),
+)
 
 TARGETS = {
     "x86_64-pc-windows-msvc": ("zip", "taudem-fast.exe", ["win_amd64"]),
@@ -60,22 +112,49 @@ def check_sums(assets: Path) -> None:
                 sys.exit(f"checksum mismatch: {name}")
 
 
+def _normalize_member_name(name: str) -> str:
+    return PurePosixPath(name.replace("\\", "/")).as_posix()
+
+
 def read_member(archive: Path, kind: str, member: str) -> dict[str, bytes]:
-    wanted = {member, "LICENSE", "UPSTREAM-LICENSE.txt", "SOURCE.txt"}
+    required = {member, "LICENSE", "UPSTREAM-LICENSE.txt", "SOURCE.txt"}
+    wanted = required | {rel for rel, _ in LICENSE_FILES}
     out: dict[str, bytes] = {}
+    seen: dict[str, str] = {}
     if kind == "zip":
         with zipfile.ZipFile(archive) as z:
-            for n in z.namelist():
-                if Path(n).name in wanted:
-                    out[Path(n).name] = z.read(n)
+            for zi in z.infolist():
+                if not zi.is_dir():
+                    norm = _normalize_member_name(zi.filename)
+                    if norm in seen:
+                        sys.exit(
+                            f"{archive.name}: duplicate normalized member {norm!r} "
+                            f"({seen[norm]!r} and {zi.filename!r})"
+                        )
+                    seen[norm] = zi.filename
+                    if norm in wanted:
+                        out[norm] = z.read(zi)
     else:
         with tarfile.open(archive) as t:
             for m in t.getmembers():
-                if m.isfile() and Path(m.name).name in wanted:
-                    out[Path(m.name).name] = t.extractfile(m).read()
-    missing = wanted - out.keys()
+                if m.isfile():
+                    norm = _normalize_member_name(m.name)
+                    if norm in seen:
+                        sys.exit(
+                            f"{archive.name}: duplicate normalized member {norm!r} "
+                            f"({seen[norm]!r} and {m.name!r})"
+                        )
+                    seen[norm] = m.name
+                    if norm in wanted:
+                        extracted = t.extractfile(m)
+                        if extracted is not None:
+                            out[norm] = extracted.read()
+    missing = required - out.keys()
     if missing:
         sys.exit(f"{archive.name}: missing {sorted(missing)}")
+    for rel, repo_path in LICENSE_FILES:
+        if rel not in out:
+            out[rel] = repo_path.read_bytes()
     return out
 
 
@@ -86,6 +165,7 @@ def record_line(path: str, data: bytes) -> str:
 
 def metadata(version: str) -> bytes:
     readme = (ROOT / "python" / "README.md").read_text(encoding="utf-8")
+    license_headers = "\n".join(f"License-File: {rel}" for rel, _ in LICENSE_FILES)
     head = f"""Metadata-Version: 2.4
 Name: {NAME}
 Version: {version}
@@ -96,8 +176,7 @@ Project-URL: Source, https://github.com/gpt-cmdr/TauDEM-fast
 Project-URL: Releases, https://github.com/gpt-cmdr/TauDEM-fast/releases
 Project-URL: Upstream TauDEM, https://github.com/dtarb/TauDEM
 License-Expression: GPL-3.0-only
-License-File: LICENSE
-License-File: UPSTREAM-LICENSE.txt
+{license_headers}
 Keywords: hydrology,DEM,TauDEM,watershed,delineation,flow-direction,GIS
 Classifier: Development Status :: 4 - Beta
 Classifier: Intended Audience :: Science/Research
@@ -128,8 +207,8 @@ def build(target: str, assets: Path, out: Path, version: str) -> Path:
                 data = re.sub(rb'__version__ = "[^"]+"', f'__version__ = "{version}"'.encode(), data)
             entries.append((f"taudem_fast/{src.name}", data, 0o644))
     entries.append((f"{DIST}-{version}.data/scripts/{exe}", files[exe], 0o755))
-    entries.append((f"{info}/licenses/LICENSE", files["LICENSE"], 0o644))
-    entries.append((f"{info}/licenses/UPSTREAM-LICENSE.txt", files["UPSTREAM-LICENSE.txt"], 0o644))
+    for rel, _ in LICENSE_FILES:
+        entries.append((f"{info}/licenses/{rel}", files[rel], 0o644))
     entries.append((f"{info}/SOURCE.txt", files["SOURCE.txt"], 0o644))
     entries.append((f"{info}/METADATA", metadata(version), 0o644))
     wheel_meta = "Wheel-Version: 1.0\nGenerator: taudem-fast build-wheels.py\nRoot-Is-Purelib: false\n"

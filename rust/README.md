@@ -17,6 +17,7 @@ taudem-fast aread8 -p p.tif -ad8 ad8.tif [-nc | --ad8-nc ad8nc.tif] [--exact-are
 taudem-fast threshold -ssa area.tif -src src.tif [-thresh 100] [-mask mask.tif]
 taudem-fast dinfflowdir -fel fel.tif -ang ang.tif -slp slp.tif
 taudem-fast areadinf -ang ang.tif -sca sca.tif [-wg weights.tif] [-nc | --sca-nc unchecked.tif]
+taudem-fast dinfdistdown -ang ang.tif -src src.tif -dd dd.tif [-fel fel.tif] [-m ave|max|min h|v|p|s] [-wg weights.tif] [-nc]
 taudem-fast streamnet -fel fel.tif -p p.tif -ad8 ad8.tif -src src.tif \
                      -ord ord.tif -tree tree.dat -coord coord.dat -net net.shp -w w.tif \
                      [--emulate-ranks N] [-sw]
@@ -51,9 +52,15 @@ and, if supplied, the raw `-mask` sample is at least zero. Other valid
 cells are 0. SSA nodata propagates to the stream raster. The cutoff
 defaults to 100 and is parsed in Float32 as in TauDEM.
 
-All inputs and outputs are GeoTIFF. The first band is used. Output nodata
-values are `-3e38` for Float32 fel, `-32768` for Int16 p and src, and `-1`
-for Float32 sd8 and ad8. D8 direction is 1 east, increasing counterclockwise.
+All inputs and outputs are GeoTIFF. The first band is used. An input's
+geotransform comes from the first of these that holds one, as in GDAL and C++
+TauDEM: `<input>.aux.xml`, the TIFF tags, a world file beside the input (`.tfw`,
+`.tifw` or `.wld`). Without tags, an invalid, incomplete or unreadable sidecar
+or a MapInfo `.tab` registration is an error. With tags, an incomplete or
+unreadable `.aux.xml` is ignored, as in GDAL. Outputs carry the geotransform in their tags.
+
+Output nodata values are `-3e38` for Float32 fel, `-32768` for Int16 p and
+src, and `-1` for Float32 sd8 and ad8. D8 direction is 1 east, increasing counterclockwise.
 Slope is measured on the original filled surface before flat routing.
 Output uses tiled Deflate with automatic BigTIFF selection. Float32 DEMs use
 Terrio's caller-buffer read when the source and codec support it. For a strip
@@ -126,6 +133,30 @@ The in-memory implementation supports up to 4,294,967,295 cells, subject
 to available memory. The kernels are also available through the library.
 AreaD8 outlet filtering (`-o`) and weight grids (`-wg`) and D8FlowDir
 imposed directions (`-sfdr`) are future work.
+
+## Distance down to the stream and HAND
+
+`dinfdistdown` ports TauDEM's DinfDistDown. From each cell it follows the
+D-infinity flow split down to the first stream cell (`src >= 1`) and reports
+the horizontal length (`h`), vertical drop (`v`), Pythagoras combination of
+the two (`p`) or surface length (`s`), combined over the split flow as the
+proportion-weighted average (`ave`), maximum or minimum. `-m` takes the two
+words in either order; the default is `ave h`. `-m ave v` is Height Above
+Nearest Drainage (HAND), the input to HAND flood inundation mapping. `-fel` is
+required for `v`, `p` and `s`. `-wg` weights the horizontal step; like C++
+TauDEM, `v` ignores it. `-nc` keeps cells whose path leaves the grid or meets
+nodata. Output nodata is TauDEM's `MISSINGFLOAT` (-3.4028235e38).
+
+The command runs in memory only. It runs on `RAYON_NUM_THREADS` threads
+without global steps: a cell is computed as soon as the last cell it drains to
+is done, and busy threads hand work to idle ones. The result does not depend
+on the thread count. It accepts `--mode auto|in-memory` and `--max-memory`, and
+refuses a raster whose estimated working set (26 to 42 bytes per cell, by
+method, plus 48 MiB) exceeds the budget. It matches C++ TauDEM 5.5.0 bit for
+bit for every `-m` combination, with and without `-nc` and `-wg`, against C++
+runs at 1 and 4 MPI ranks (`bench/results/dinfdistdown-hand-2026-12.md`), and
+at every thread count tested, 1 to 32
+(`bench/results/dinfdistdown-parallel-2026-12.md`).
 
 ## Catchment polygons, GeoParquet and coverage QA
 

@@ -11,7 +11,7 @@
 > | `f64` accumulation by default, `--compat-f32`, `--out-f64` | `f32` accumulation as in TauDEM. None of these flags exist. The one alternative is `aread8 --exact-area` (tiled only). |
 > | `taudem` multicall binary dispatching on `argv[0]` | One executable, `taudem-fast`, with subcommands. |
 > | TauDEM "simple usage" (`pitremove dem.tif`) | Flags only. |
-> | `--threads`, `--mem-limit`, `--compression`, `--tiled`, `--bigtiff`, `--compat-layout` | `RAYON_NUM_THREADS` and `--max-memory`. Output is tiled Deflate with automatic BigTIFF. |
+> | `--threads`, `--mem-limit`, `--compression`, `--tiled`, `--bigtiff`, `--compat-layout` | `RAYON_NUM_THREADS` and `--max-memory`. Native rasters use tiled Deflate with automatic BigTIFF. `pipeline --cog-dir` writes LZW COGs. |
 > | A multi-crate `taudem-*` workspace | One crate, `taudem-fast`. |
 > | StreamNet link ids that need only be graph-isomorphic | `streamnet --emulate-ranks N` reproduces TauDEM's ids for `N` MPI ranks. |
 > | A port of the whole tool inventory | Seven tools as of v0.1.2: `pitremove`, `d8flowdir`, `aread8`, `threshold`, `streamnet`, `dinfflowdir`, `areadinf`. See the [README](../../README.md#tools-available-only-in-upstream-c) for the C++-only list. |

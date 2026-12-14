@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::{error::Error, path::Path};
 
+use crate::georef::external_geo_transform;
 use taudem_fast::pitremove_tiled::SolvedPitRemove;
 use taudem_fast::tiling::{self, AsyncTileWriter, HaloWindow, Rect, TileSpec};
 use taudem_fast::{DIRECTION_NODATA, Grid, INVALID_DIRECTION};
@@ -30,6 +31,7 @@ const TILE: usize = 256;
 
 pub struct Raster {
     input: LazyRaster,
+    geo_transform: [f64; 6],
     pub header: RasterDataset,
 }
 
@@ -50,7 +52,20 @@ impl Raster {
         header.metadata_domains.clear();
         header.band_metadata.clear();
         header.color_table.clear();
-        Ok(Self { input, header })
+        let mut geo_transform = input.geo_transform();
+        // Terrio reads only the tags of a GeoTIFF; GDAL, and so C++ TauDEM,
+        // also takes the geotransform from files beside it.
+        if let Some(internal) = input.geotiff_has_geo_transform()
+            && let Some(external) = external_geo_transform(Path::new(path), internal)?
+        {
+            geo_transform = external;
+            header.set_geo_transform(external);
+        }
+        Ok(Self {
+            input,
+            geo_transform,
+            header,
+        })
     }
 
     pub fn dimensions(&self) -> (usize, usize) {
@@ -82,7 +97,7 @@ impl Raster {
     }
 
     pub fn geo_transform(&self) -> [f64; 6] {
-        self.input.geo_transform()
+        self.geo_transform
     }
 
     pub fn crs(&self) -> terrio::crs::SpatialRef {
@@ -94,7 +109,7 @@ impl Raster {
     }
 
     pub fn spacing(&self) -> Result<Vec<(f64, f64)>> {
-        let [_, dx, _, top, _, dy] = self.input.geo_transform();
+        let [_, dx, _, top, _, dy] = self.geo_transform;
         let (dx, dy) = (dx.abs(), dy.abs());
         if !dx.is_finite() || !dy.is_finite() || dx == 0.0 || dy == 0.0 {
             return Err("D8 requires nonzero, finite x and y cell sizes".into());
@@ -134,7 +149,7 @@ impl Raster {
         // TauDEM compares dimensions and mid-row cell sizes. It indexes
         // the mask by row and column even if its origin or CRS differs.
         let spacing = |raster: &Self| {
-            let [_, dx, _, top, _, dy] = raster.input.geo_transform();
+            let [_, dx, _, top, _, dy] = raster.geo_transform;
             let (dx, dy) = (dx.abs(), dy.abs());
             if raster.input.crs().is_geographic() {
                 let (x, y) = raster.geographic_spacing(dx, dy, top, raster.input.height() / 2);
@@ -158,7 +173,7 @@ impl Raster {
 
     pub fn check_mask(&self, mask: &Self) -> Result<()> {
         if self.dimensions() != mask.dimensions()
-            || self.input.geo_transform() != mask.input.geo_transform()
+            || self.geo_transform != mask.geo_transform
             || self.header.raster.crs != mask.header.raster.crs
         {
             return Err("depression mask must share the DEM grid and CRS".into());

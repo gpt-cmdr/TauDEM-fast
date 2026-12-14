@@ -3,7 +3,8 @@
 > **Design record, written before the code.** Tiled execution shipped. The
 > `--compat-f32` and `--fast-flats` flags discussed below did not: tiled AreaD8
 > matches TauDEM's `f32` sums by default (decision 1, option A, in section 7.2),
-> `--exact-area` writes exact counts instead, and there is no approximate flat
+> `--exact-area` sums counts as integers and rounds them once to Float32 for
+> output. There is no approximate flat
 > mode. Source line numbers and the buffer inventory in section 1 describe the
 > code before streaming. See the [command reference](../../rust/README.md) for
 > current behavior.

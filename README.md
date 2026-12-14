@@ -62,10 +62,19 @@ See the [Rust command reference](rust/README.md) for flags and
 | `streamnet` | Extract links, Strahler order and watershed labels. Use `--emulate-ranks N` to match link numbering and record order for a given MPI rank count. The standalone command runs in memory. |
 | `dinfflowdir` | Calculate D-infinity flow angles and slopes. |
 | `areadinf` | Accumulate D-infinity specific catchment area. Weight grids are supported. Outlet filtering (`-o`) is pending. |
+| `dinfdistdown` | Measure the distance down to the stream along D-infinity flow paths (horizontal, vertical, Pythagoras or surface; average, maximum or minimum). `-m ave v` is Height Above Nearest Drainage (HAND). Runs in memory. |
 | `delineate` | Run the full D8 or D-infinity delineation workflow and write COGs, GeoParquet, and QA JSON. D8 still defines the stream network and catchment labels in D-infinity mode. |
 | `pipeline` | Fuse raster stages and write the requested intermediate rasters or COGs. |
 | `polygonize` | Build catchment polygons, stream and outlet GeoParquet, and QA from existing TauDEM outputs. |
 | `edge-qa` | Report edge contamination and coverage. |
+
+Raster inputs take their geotransform from where GDAL, and so C++ TauDEM,
+takes it: `<input>.aux.xml`, then the TIFF tags, then a world file (`.tfw`,
+`.tifw` or `.wld`). For an input without geotransform tags, a sidecar that is
+present but invalid, incomplete or unreadable, or a MapInfo `.tab`
+registration, is an error and no output is written; C++ TauDEM would continue
+on 1 x 1 cells at the origin. See `rust/README.md` and
+`bench/results/external-georeferencing-2026-12.md`.
 
 ```sh
 taudem-fast delineate -z dem.tif --out products --stream-area-sqmi 1 \
@@ -207,6 +216,21 @@ See the [CMake targets](src/CMakeLists.txt) and
 [port inventory](docs/rust-port/SCOPE.md).
 The binary archives contain the Rust engine.
 `d8vdisttostrm` has source in `src/` but no CMake target.
+
+## License and attribution
+
+TauDEM-fast is a Rust port of [TauDEM](https://github.com/dtarb/TauDEM) by
+David Tarboton, Utah State University, and is distributed under `GPL-3.0-only`
+(see [LICENSE](LICENSE), [GPLv3license.txt](GPLv3license.txt), and the upstream
+TauDEM notice in [license.txt](license.txt)).
+
+Third-party dependency attributions — including `taudem-fast-terrio`
+(`MIT AND MPL-2.0 AND Apache-2.0`, compiled with the `geotiff` and `parquet`
+features) and its verbatim [LICENSE](licenses/taudem-fast-terrio/LICENSE) and
+[NOTICE](licenses/taudem-fast-terrio/NOTICE) under
+[licenses/taudem-fast-terrio/](licenses/taudem-fast-terrio/) — are documented
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled in the release
+archives and PyPI wheels.
 
 ---
 
@@ -1066,7 +1090,7 @@ We welcome contributions to TauDEM!
 
 ## 📄 License
 
-TauDEM is licensed under the GNU General Public License v3.0. See [GPLv3license.txt](GPLv3license.txt) for details.
+TauDEM is licensed under the GNU General Public License v3.0. See [GPLv3license.txt](GPLv3license.txt) and [license.txt](license.txt) for details, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (with [licenses/taudem-fast-terrio/](licenses/taudem-fast-terrio/)) for third-party notices bundled with TauDEM-fast.
 
 ---
 

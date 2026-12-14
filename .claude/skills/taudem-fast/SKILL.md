@@ -1,6 +1,6 @@
 ---
 name: taudem-fast
-description: "Install and run taudem-fast, the Rust port of TauDEM (pitremove, d8flowdir, aread8, threshold, streamnet, dinfflowdir, areadinf, plus fused pipeline/delineate), correctly: C++ flag mapping, MPI rank emulation, memory modes, receipts, and what it refuses. Use for any terrain conditioning, flow routing, stream network or catchment delineation task that would otherwise call C++ TauDEM."
+description: "Install and run taudem-fast, the Rust port of TauDEM (pitremove, d8flowdir, aread8, threshold, streamnet, dinfflowdir, areadinf, dinfdistdown/HAND, plus fused pipeline/delineate), correctly: C++ flag mapping, MPI rank emulation, memory modes, receipts, and what it refuses. Use for any terrain conditioning, flow routing, stream network or catchment delineation task that would otherwise call C++ TauDEM."
 shared_corpus: true
 harness_scope: shared
 source_owner: gpt-cmdr
@@ -22,7 +22,8 @@ equivalence with the [taudem-fast-validation](../taudem-fast-validation/SKILL.md
 ## 1. Decide whether taudem-fast applies
 
 - **Ported:** `pitremove`, `d8flowdir`, `aread8`, `threshold`, `streamnet`,
-  `dinfflowdir`, `areadinf`. **Added:** `pipeline` (fused raster stages),
+  `dinfflowdir`, `areadinf`, `dinfdistdown` (in memory only; `-m ave v` is
+  HAND). **Added:** `pipeline` (fused raster stages),
   `delineate` (DEM to COG rasters, GeoParquet streams/catchments/outlets and
   QA JSON), `polygonize`, `edge-qa`.
 - **Refused (use C++ TauDEM):** `aread8 -o` and `-wg`, `areadinf -o`,
@@ -32,7 +33,11 @@ equivalence with the [taudem-fast-validation](../taudem-fast-validation/SKILL.md
   exits with an error naming the option; never strip the option to make a
   command run.
 - Inputs and outputs are GeoTIFF (first band). C++ TauDEM's other GDAL
-  formats (VRT, IMG, ESRI grid, SAGA) are not read or written.
+  formats (VRT, IMG, ESRI grid, SAGA) are not read or written. The
+  geotransform may also come from `.aux.xml` or a world file (`.tfw`,
+  `.tifw`, `.wld`) beside the input, in GDAL's order. taudem-fast 0.1.2 and
+  earlier ignore those files and exit 0 with 1 x 1 cells; with them, write
+  the georeferencing into the GeoTIFF first (`gdal_translate in.tif out.tif`).
 
 ## 2. Get the executable
 

@@ -3,6 +3,8 @@
 mod d8flowdir_tiled;
 mod delineate;
 mod delineate_tiled;
+mod distdown_cmd;
+mod georef;
 mod io;
 mod polygonize_cmd;
 mod sha256;
@@ -53,14 +55,17 @@ taudem-fast pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 A
 taudem-fast pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
                          [-sca AREA] [-4] [-depmask MASK] [-nc | --sca-nc UNCHECKED]
                          (in-memory only)
-Every subcommand also accepts --profile-json PATH, --mode auto|in-memory|tiled,
+Every subcommand above also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
+dinfdistdown (below) accepts only --profile-json, --mode auto|in-memory and
+--max-memory.
 
 Raster inputs and outputs are GeoTIFFs. Pipeline computes area even without
 output paths. -nc disables edge-contamination checks. --ad8-nc writes
 unchecked area alongside the default checked -ad8 using one accumulation.
 dinfflowdir and areadinf also run tiled; pipeline --dinf runs in memory.
---sca-nc does the same as --ad8-nc for specific catchment area.
+--sca-nc writes unchecked specific catchment area. Supply -sca as well
+to write the checked area from the same accumulation.
 Pipeline thresholds its primary area (checked unless -nc). Cutoff defaults
 to 100. Pipeline --cog-dir also writes fim-commander's Float32 COGs there
 (nodata -9999): filled_dem.tif, flow_direction.tif,
@@ -108,6 +113,7 @@ fn run(args: Vec<String>) -> Result<()> {
             polygonize_cmd::HELP,
             delineate::HELP
         );
+        println!("\n{}", distdown_cmd::HELP);
         return Ok(());
     }
     if matches!(command, "--version" | "-V") {
@@ -118,6 +124,7 @@ fn run(args: Vec<String>) -> Result<()> {
         "polygonize" => return polygonize_cmd::run_polygonize(&args[1..]),
         "edge-qa" => return polygonize_cmd::run_edge_qa(&args[1..]),
         "delineate" => return delineate::run(&args[1..]),
+        "dinfdistdown" => return distdown_cmd::run(&args[1..]),
         _ => {}
     }
     let (required, optional): (&[&str], &[&str]) = match command {
