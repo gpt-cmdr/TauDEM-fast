@@ -138,7 +138,8 @@ def real_dem(engines, source):
     area_path = engines.run("areadinf", {"-ang": "angles.tif"}, ["-sca"], ["-nc"])
     with rasterio.open(engines.work / "angles.tif") as dataset:
         angles, nodata = dataset.read(1), dataset.nodata
-        dx, dy = dataset.res
+        # Match areadinf's projected spacing, including rotated transforms.
+        dx, dy = abs(dataset.transform.a), abs(dataset.transform.e)
         if dataset.crs.is_geographic:
             sys.exit("--dem needs a projected DEM")
     area = read(area_path["-sca"])

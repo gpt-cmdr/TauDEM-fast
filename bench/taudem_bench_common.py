@@ -78,7 +78,7 @@ def cpp_executable(folder: Path, name: str) -> str:
         for ext in extensions:
             path = folder / (spelling + ext)
             if path.is_file():
-                return str(path)
+                return str(path.resolve())
     raise FileNotFoundError(f"{name} not found in {folder}")
 
 
