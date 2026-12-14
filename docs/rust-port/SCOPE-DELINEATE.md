@@ -1,6 +1,13 @@
 # TauDEM-fast Phase 2 Scope: End-to-End Pure-Rust Delineation Engine
 
-**Status:** Design scope (decision-ready, not yet implemented)  
+`taudem-fast delineate` and `polygonize` shipped in v0.1.0. This page preserves
+the original design. The CLI uses `--thresh` and `--out` in place of the design's
+`--stream-threshold-cells` and `--out-dir`. The remaining proposed flags
+`--threads`, `--four-way`, `--dual-edge`, `--edge-out`, `--write-taudem-vectors`
+and `--compat-dbf-rounding` did not ship. See the
+[command reference](../../rust/README.md#fused-delineation-for-fim-commander)
+for supported options.
+
 **Repository:** `G:\GH\TauDEM` (`main` @ `b792f8c`, crate `taudem-fast`)\
 **I/O Library:** `CLB-Engineering-Corporation/terrio` (`main` @ `997b3a8`)  
 **Consumer:** `fim-commander` (`src/fim_commander/methods/rog/delineate.py`, `stages.py`, `huc8_clip.py`, `schemas.py`; post-PRs #676, #677, #680)  

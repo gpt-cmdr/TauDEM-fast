@@ -63,7 +63,9 @@ dinfdistdown (below) accepts only --profile-json, --mode auto|in-memory and
 Raster inputs and outputs are GeoTIFFs. Pipeline computes area even without
 output paths. -nc disables edge-contamination checks. --ad8-nc writes
 unchecked area alongside the default checked -ad8 using one accumulation.
-D-infinity runs in memory. --sca-nc does the same for specific catchment area.
+dinfflowdir and areadinf also run tiled; pipeline --dinf runs in memory.
+--sca-nc writes unchecked specific catchment area. Supply -sca as well
+to write the checked area from the same accumulation.
 Pipeline thresholds its primary area (checked unless -nc). Cutoff defaults
 to 100. Pipeline --cog-dir also writes fim-commander's Float32 COGs there
 (nodata -9999): filled_dem.tif, flow_direction.tif,

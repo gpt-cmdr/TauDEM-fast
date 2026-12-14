@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Document the D-infinity contributing-area loss shared by taudem-fast
+  and C++ TauDEM. In the straight-path tests, loss reached 5.2% over
+  1,000,000 cells towards W, with zero loss towards E and S.
+- Document when C++ `inundepth` can give no depth for a forecast equal
+  to a rating-table flow. The result depends on the row and Float32
+  rounding. InunDepth remains a C++-only command.
+- Add D8 flat-routing and D-infinity accumulation tests, and correct
+  the documented CLI flags and execution modes. See
+  [TauDEM behavior](docs/upstream-behavior.md).
+
 - `dinfdistdown` now runs in parallel on the rayon pool (`RAYON_NUM_THREADS`),
   without global steps: a cell is computed as soon as the last cell it drains
   to is done, and busy threads hand work to idle ones. Results are
