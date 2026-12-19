@@ -93,9 +93,21 @@ pub fn run(
         },
         &|_, rect, data| sink.submit_region(rect, data),
         unchecked_sink.as_ref().map(|_| &emit_unchecked as _),
-    )
-    .map_err(|error| format!("aread8: {error}"))?;
+    );
     drop((sink, unchecked_sink));
+    let stats = match stats {
+        Ok(stats) => stats,
+        Err(error) => {
+            // Do not leave a file that looks like a result.
+            writer.abandon();
+            let _ = std::fs::remove_file(ad8_path);
+            if let (Some(writer), Some(path)) = (unchecked_writer, nc_path) {
+                writer.abandon();
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(format!("aread8: {error}").into());
+        }
+    };
     let compute = start.elapsed();
     let start = Instant::now();
     let writer = writer

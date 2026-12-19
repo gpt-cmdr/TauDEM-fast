@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Fix routing cycles on flats more than 2^24 (16,777,216) levels deep.
+  `d8flowdir`, `dinfflowdir` and the commands that include them kept the levels
+  of one flat pass as Float32 elevations for the next, so neighboring levels
+  above 2^24 became equal and cells drained to each other with exit code 0.
+  Levels are now exact up to 2,130,706,431 in the same 4 bytes per cell, in
+  memory and tiled; a higher level is an error. Tiled D8 no longer stops at
+  2^24 with advice to use `--mode in-memory`, which had the fault. Output on
+  flats below 2^24 levels is unchanged
+  (`bench/results/flat-level-cycles-2026-12.md`).
+- `aread8`, `areadinf`, `pipeline` and `delineate` now stop with an error when
+  the flow directions contain a cycle, in memory and tiled. C++ TauDEM and
+  earlier versions wrote nodata on the cycle (for D-infinity, also downstream
+  of it) and exited 0. The message gives the number of cells and the first
+  one's column and row. In the library, `try_area_d8`, `try_area_d8_dual`,
+  `try_area_dinf` and `try_area_dinf_dual` return this error. The tiled
+  kernels return it too; `AreaOptions::allow_cycles` restores C++'s result
+  for tiled AreaD8.
 - Document the D-infinity contributing-area loss shared by taudem-fast
   and C++ TauDEM. In the straight-path tests, loss reached 5.2% over
   1,000,000 cells towards W, with zero loss towards E and S.

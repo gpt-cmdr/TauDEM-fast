@@ -42,9 +42,9 @@
 //! `last_rise` adds the same offset to every rised cell of a component, and
 //! a component is rised everywhere or nowhere (the rise search crosses all
 //! of it), so the offset cancels in every difference routing takes and in
-//! every comparison of the next surface (exact while levels stay below
-//! 2^24, which [`TiledD8::finish`] checks); against cells outside the
-//! component the surface is at least 3 > 1 either way. `last_fall` enters
+//! every comparison of the next surface (levels are stored exactly, see
+//! `flat_level.rs`, up to a limit [`TiledD8::finish`] checks); against cells
+//! outside the component the surface is at least 3 > 1 either way. `last_fall` enters
 //! only through the level of cells no drain reaches; it cancels unless a
 //! component has both kinds of cell (*mixed*). Interior components are
 //! therefore routed with tile-local constants, except mixed ones, which
@@ -61,6 +61,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
+use crate::flat_level::{MAX_LEVEL, encode};
 use crate::tiling::{
     Border, BorderTable, Error, HaloWindow, Rect, Result, Ring, StoreOptions, TileCache, TileId,
     TileSpec, TileStore, for_each_wavefront, workers,
@@ -231,9 +232,6 @@ const DEFERRED: u8 = 2;
 const SEED_DRAIN: u8 = 1;
 const SEED_DEFAULT: u8 = 2;
 const SEED_RISE: u8 = 4;
-
-/// Flat levels must stay exact in `f32`, the type of TauDEM's artificial surface.
-const F32_EXACT: i64 = 1 << 24;
 
 /// The halo buffer of a tile: core `w × h` inside a 1-cell ring.
 #[derive(Clone, Copy, Debug)]
@@ -1007,14 +1005,14 @@ impl TiledD8 {
             let inner = interior.get(pass - 1).copied().unwrap_or([0, 0]);
             let last_fall = pass_fall.max(inner[0]);
             let last_rise = pass_rise.max(inner[1]);
-            check_exact(pass, last_fall, last_rise)?;
+            check_level(pass, last_fall, last_rise)?;
             p.last_fall = last_fall;
             p.last_rise = last_rise;
 
             let next = OwnedTables {
                 fall: BorderTable::new(spec, 0),
                 rise: BorderTable::new(spec, 0),
-                elev: BorderTable::new(spec, 1.0),
+                elev: BorderTable::new(spec, encode(1)),
             };
             let constants = Constants {
                 unresolved: last_fall.max(1) + 2,
@@ -1034,7 +1032,7 @@ impl TiledD8 {
             owned = Some(next);
         }
         for (t, m) in interior.iter().enumerate().skip(pass) {
-            check_exact(t + 1, m[0], m[1])?;
+            check_level(t + 1, m[0], m[1])?;
         }
         Ok(D8Outcome::Done(stats))
     }
@@ -1409,10 +1407,10 @@ impl TiledD8 {
         }
         for ly in 0..frame.h {
             let start = frame.at(0, ly);
-            elev[start..start + frame.w].fill(1.0);
+            elev[start..start + frame.w].fill(encode(1));
         }
         for &c in &s.set {
-            elev[c as usize] = level(c as usize) as f32;
+            elev[c as usize] = encode(level(c as usize));
         }
         let mut remaining = 0;
         for (&c, &d) in s.set.iter().zip(&s.routed) {
@@ -1475,12 +1473,13 @@ struct Constants {
     last_rise: u32,
 }
 
-fn check_exact(pass: usize, last_fall: u32, last_rise: u32) -> Result<()> {
+/// Refuses a pass whose levels the next surface could not hold.
+pub(crate) fn check_level(pass: usize, last_fall: u32, last_rise: u32) -> Result<()> {
     let top = i64::from(last_fall.max(1)) + 2 + i64::from(last_rise) + 2;
-    if top >= F32_EXACT {
+    if top > MAX_LEVEL {
         return Err(Error::Invalid(format!(
-            "flat pass {pass} reaches increment level {top}, beyond the exact f32 range \
-             tiled flat routing relies on; use --mode in-memory"
+            "flat pass {pass} reaches increment level {top}; flat routing supports levels \
+             up to {MAX_LEVEL} in every --mode"
         )));
     }
     Ok(())
@@ -1811,14 +1810,14 @@ fn resolve_interior(
                 // this pass.
                 if pass == 1 {
                     elev.clear();
-                    elev.resize(cells, 1.0);
+                    elev.resize(cells, encode(1));
                 } else {
                     for &c in prev.iter() {
-                        elev[c as usize] = 1.0;
+                        elev[c as usize] = encode(1);
                     }
                 }
                 for &c in set.iter() {
-                    elev[c as usize] = level(c as usize) as f32;
+                    elev[c as usize] = encode(level(c as usize));
                 }
             }
             for (&c, &d) in set.iter().zip(routed.iter()) {
@@ -2115,5 +2114,13 @@ mod tests {
             assert_eq!(tiled(spec, &z, 7), expected.direction, "T={t}, wide");
             assert_eq!(tiled(spec, &z, NARROW_LEVEL), expected.direction, "T={t}");
         }
+    }
+
+    #[test]
+    fn the_level_limit_is_far_above_two_to_the_24_and_names_no_mode() {
+        check_level(2, 1 << 24, 1 << 24).unwrap();
+        let error = check_level(2, 1 << 30, 1 << 30).unwrap_err().to_string();
+        assert!(error.contains("2147483652"), "{error}");
+        assert!(!error.contains("in-memory"), "{error}");
     }
 }

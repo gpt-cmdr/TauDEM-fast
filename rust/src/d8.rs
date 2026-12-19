@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use rayon::iter::Either;
 use rayon::prelude::*;
 
+use crate::flat_level::encode;
 use crate::{DIRECTION_NODATA, Grid, ORDER, SCALAR_NODATA, missing, profile};
 
 #[derive(Debug)]
@@ -684,14 +685,15 @@ fn flat_pass<'a, P: Packed>(
 }
 
 /// Builds the artificial surface of a finished pass for the next pass: the
-/// combined increment level of each flat cell and level 1 everywhere else.
+/// combined increment level of each flat cell and level 1 everywhere else,
+/// [`encode`]d because the next pass only compares them.
 fn artificial<P: Packed>(out: &mut [f32], words: &[P::Word], last_rise: u64) {
     out.par_chunks_mut(BLOCK)
         .enumerate()
         .for_each(|(b, chunk)| {
             for (o, z) in chunk.iter_mut().enumerate() {
                 let word = P::load(&words[b * BLOCK + o]);
-                *z = surface(P::low(word), P::high(word), last_rise) as f32;
+                *z = encode(surface(P::low(word), P::high(word), last_rise));
             }
         });
 }
@@ -817,5 +819,85 @@ fn resolve_flats<'a>(
         }
         count = remaining;
         pass += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the first flat pass, raises every flat cell's level by `lift` as
+    /// if the flat lay that much farther from its outlet, and finishes the
+    /// remaining passes. Directions depend only on level differences and on
+    /// the flat being above level 1, so the lift must not change them.
+    fn routed_with_lift(grid: Grid, fel: &[f32], lift: u64) -> (Vec<u8>, usize) {
+        let factors = [0.0, 1.0, 0.5f64.sqrt()];
+        let factors: [f64; 9] =
+            std::array::from_fn(|k| factors[if k == 0 { 0 } else { 2 - k % 2 }]);
+        let mut dirs = d8_steep(grid, fel, crate::FEL_NODATA, &[(1.0, 1.0)]).direction;
+        let mut scratch = vec![0.0f32; grid.cells];
+        let mut passes = 0;
+        loop {
+            let words = Wide::zeroed(grid.cells);
+            let before = dirs.iter().filter(|&&d| d == 0).count();
+            let surface = if passes == 0 { fel } else { &scratch[..] };
+            let pass = passes + 1;
+            let Ok(result) = flat_pass::<Wide>(
+                grid,
+                pass,
+                surface,
+                &mut dirs,
+                &Flats::Scan,
+                &words,
+                &|_| &factors,
+            ) else {
+                panic!("level overflow");
+            };
+            passes = pass;
+            if result.remaining == 0 || result.remaining == before {
+                return (dirs, passes);
+            }
+            if passes == 1 {
+                for word in &words {
+                    let value = Wide::load(word);
+                    if Wide::low(value) > 0 {
+                        Wide::store(word, value + lift);
+                    }
+                }
+            }
+            artificial::<Wide>(&mut scratch, &words, result.last_rise);
+        }
+    }
+
+    #[test]
+    fn flat_passes_stay_exact_above_two_to_the_24() {
+        // A level room with blocks and one outlet needs a second pass, which
+        // reads the lifted levels.
+        let (w, h) = (61, 47);
+        let grid = Grid::new(w, h).unwrap();
+        let mut fel = vec![9.0f32; w * h];
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let block = (x * 7 + y * 13 + x * y) % 23 == 0;
+                fel[y * w + x] = if block { 9.0 } else { 5.0 };
+            }
+        }
+        fel[w] = 1.0;
+        let (expected, passes) = routed_with_lift(grid, &fel, 0);
+        assert!(passes > 1, "{passes} passes");
+        assert_eq!(
+            expected,
+            d8_flow(grid, &fel, crate::FEL_NODATA, &[(1.0, 1.0)], false).direction
+        );
+        for lift in [1 << 24, (1 << 24) + 1, 1 << 25, 1 << 30] {
+            let (got, _) = routed_with_lift(grid, &fel, lift);
+            let cycle = crate::cycle::find(
+                grid.cells,
+                |i| (1..=8).contains(&got[i]),
+                |i| grid.neighbor(i, i % w, got[i].into()),
+            );
+            assert_eq!(cycle, None, "lift {lift}: cells on cycles, first");
+            assert!(got == expected, "lift {lift} changed the directions");
+        }
     }
 }

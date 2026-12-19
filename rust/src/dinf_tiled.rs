@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Tile-local D-infinity facets and global Garbrecht–Martz levels.
 
-use crate::d8_tiled::TileOutput;
-use crate::dinf::{ANGLE_NODATA, FLAT, Facets, crosses, flat_seeds, route_flat, steep_cell};
+use crate::d8_tiled::{TileOutput, check_level};
+use crate::dinf::{self, ANGLE_NODATA, FLAT, Facets, crosses, flat_seeds, route_flat, steep_cell};
+use crate::flat_level::{Heights, encode};
 use crate::tiling::{
     BorderTable, HaloWindow, Result, Ring, StoreOptions, Tier, TileElement, TileId, TileSpec,
     TileStore, workers,
@@ -195,6 +196,8 @@ struct FlatPass<'a> {
     spec: TileSpec,
     surface: &'a TileStore<f32>,
     heights: &'a BorderTable<f32>,
+    /// What `surface` and `heights` hold in this pass.
+    units: Heights,
     angles: &'a TileStore<f32>,
     directions: &'a BorderTable<f32>,
     fall: Levels,
@@ -253,7 +256,7 @@ impl FlatPass<'_> {
             let mut f = vec![0; grid.cells()];
             let mut r = vec![0; grid.cells()];
             for i in frame.core().filter(|&i| angle[i] == FLAT) {
-                (f[i], r[i]) = flat_seeds(grid, &z, &angle, i);
+                (f[i], r[i]) = flat_seeds(grid, &z, self.units, &angle, i);
                 if f[i] > 0 {
                     fall_seeds.push((f[i], i as u32));
                 }
@@ -309,13 +312,8 @@ impl FlatPass<'_> {
         let mut a = Vec::new();
         self.angles.get_into(id, &mut a)?;
         let stalled = last.0.max(1) + 2;
-        let level = |i: usize| {
-            let rise = r[i];
-            let increment = if rise == 0 { 0 } else { last.1 - rise + 2 };
-            f64::from(f[i].max(1)) + f64::from(increment)
-        };
         let mut remaining = 0;
-        let mut next = vec![1.0f32; a.len()];
+        let mut next = vec![encode(1); a.len()];
         for ((angle, elevation), i) in a.iter_mut().zip(&mut next).zip(frame.core()) {
             if *angle != FLAT {
                 continue;
@@ -324,15 +322,13 @@ impl FlatPass<'_> {
             // Neighbors with zero fall and zero rise include nonflat cells.
             // A stalled flat with a positive rise remains in this pass's dn.
             let surface = |j| {
-                if f[j] == 0 && (j == i || r[j] > 0) {
-                    level(j) + f64::from(stalled - 1)
-                } else {
-                    level(j)
-                }
+                let undrained = f[j] == 0 && (j == i || r[j] > 0);
+                let fall = if undrained { stalled } else { f[j] };
+                dinf::surface(fall, r[j], last.1)
             };
-            *angle = route_flat(frame.grid, i, &z, &r, surface, &geometry[row])
+            *angle = route_flat(frame.grid, i, &z, self.units, &r, surface, &geometry[row])
                 .unwrap_or(if f[i] == 0 { ANGLE_NODATA } else { FLAT });
-            *elevation = surface(i) as f32;
+            *elevation = encode(surface(i));
             remaining += u64::from(*angle == FLAT);
         }
         self.directions.set_from_tile(id, &a)?;
@@ -408,12 +404,14 @@ pub fn dinf_flow_tiled(
     let mut active: Vec<_> = (0..spec.tile_count()).filter(|&t| counts[t] > 0).collect();
     let mut passes = 0;
     let mut rounds = 0;
+    let mut units = Heights::Elevations;
     while remaining > 0 {
         passes += 1;
         let pass = FlatPass {
             spec,
             surface: &surface,
             heights: &heights,
+            units,
             angles: &angles,
             directions: &directions,
             fall: Levels::new(spec, &surface, "dinf.fall"),
@@ -443,7 +441,8 @@ pub fn dinf_flow_tiled(
             .iter()
             .map(|&t| maxima[t])
             .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
-        let next_heights = BorderTable::new(spec, 1.0);
+        check_level(passes as usize, last.0, last.1)?;
+        let next_heights = BorderTable::new(spec, encode(1));
         let counts = workers::map(threads, active.len(), |i| {
             pass.route(spec.id_at(active[i]), last, &geometry, &next_heights)
         })?;
@@ -458,6 +457,7 @@ pub fn dinf_flow_tiled(
             .filter_map(|(t, n)| (n > 0).then_some(t))
             .collect();
         heights = next_heights;
+        units = Heights::Levels;
     }
     profile::count("dinf.tiled.flat_passes", passes);
     profile::count("dinf.tiled.flat_rounds", rounds);

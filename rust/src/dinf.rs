@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use rayon::prelude::*;
 
+use crate::flat_level::{Heights, encode};
 use crate::{Grid, SCALAR_NODATA, missing, profile};
 
 #[allow(clippy::approx_constant)]
@@ -71,9 +72,18 @@ pub fn dinf_flow(
         .map(|(i, _)| i as u32)
         .collect();
     profile::count("dinf.initial_flats", flats.len() as u64);
+    let mut heights = Heights::Elevations;
     while !flats.is_empty() {
         let previous = flats.len();
-        resolve_flats(grid, &mut elevations, &mut angle, &mut flats, facets);
+        resolve_flats(
+            grid,
+            &mut elevations,
+            heights,
+            &mut angle,
+            &mut flats,
+            facets,
+        );
+        heights = Heights::Levels;
         if flats.len() == previous {
             break;
         }
@@ -165,11 +175,17 @@ pub(crate) fn crosses(grid: Grid, angle: &[f32], i: usize, k: usize) -> bool {
     angle[grid.offset(i, a)] == ac || angle[grid.offset(i, b)] == bc
 }
 
-pub(crate) fn flat_seeds(grid: Grid, z: &[f32], angle: &[f32], i: usize) -> (u32, u32) {
+pub(crate) fn flat_seeds(
+    grid: Grid,
+    z: &[f32],
+    heights: Heights,
+    angle: &[f32],
+    i: usize,
+) -> (u32, u32) {
     let (mut drain, mut default, mut higher) = (false, false, false);
     for k in 1..9 {
         let j = grid.offset(i, k);
-        let delta = z[i] - z[j];
+        let delta = heights.value(z[i]) - heights.value(z[j]);
         higher |= delta < 0.0;
         if angle[j] != FLAT && !crosses(grid, angle, i, k) {
             drain |= angle[j] >= 0.0 && delta >= 0.0;
@@ -207,6 +223,7 @@ fn spread(
 fn resolve_flats<'a>(
     grid: Grid,
     elevations: &mut [f32],
+    heights: Heights,
     angle: &mut [f32],
     flats: &mut Vec<u32>,
     facets: impl Fn(usize) -> &'a Facets,
@@ -217,7 +234,7 @@ fn resolve_flats<'a>(
         (VecDeque::new(), Vec::new(), VecDeque::new());
     for &i in flats.iter() {
         let cell = i as usize;
-        let (f, r) = flat_seeds(grid, elevations, angle, cell);
+        let (f, r) = flat_seeds(grid, elevations, heights, angle, cell);
         fall[cell] = f;
         rise[cell] = r;
         if f == 1 {
@@ -244,24 +261,30 @@ fn resolve_flats<'a>(
         }
     }
 
-    let level = |i: usize| -> f64 {
-        let rise = rise[i];
-        let increment = if rise == 0 { 0 } else { last_rise - rise + 2 };
-        f64::from(fall[i].max(1)) + f64::from(increment)
-    };
+    let level = |i: usize| surface(fall[i], rise[i], last_rise);
     flats.retain(|&i| {
         let i = i as usize;
-        if let Some(direction) =
-            route_flat(grid, i, elevations, &rise, level, facets(i / grid.width()))
-        {
+        let geometry = facets(i / grid.width());
+        if let Some(direction) = route_flat(grid, i, elevations, heights, &rise, level, geometry) {
             angle[i] = direction;
         }
         angle[i] == FLAT
     });
     if !flats.is_empty() {
         for (i, z) in elevations.iter_mut().enumerate() {
-            *z = level(i) as f32;
+            *z = encode(level(i));
         }
+    }
+}
+
+/// TauDEM's combined increment level of one cell.
+#[inline]
+pub(crate) fn surface(fall: u32, rise: u32, last_rise: u32) -> i64 {
+    let level = i64::from(fall.max(1));
+    if rise == 0 {
+        level
+    } else {
+        level + i64::from(last_rise) + 2 - i64::from(rise)
     }
 }
 
@@ -270,10 +293,12 @@ pub(crate) fn route_flat(
     grid: Grid,
     i: usize,
     elevations: &[f32],
+    heights: Heights,
     rise: &[u32],
-    level: impl Fn(usize) -> f64,
+    level: impl Fn(usize) -> i64,
     geometry: &Facets,
 ) -> Option<f32> {
+    let level = |i| level(i) as f64;
     let mut best = 0.0;
     let mut direction = None;
     let mut diagonal_outlet = false;
@@ -285,7 +310,7 @@ pub(crate) fn route_flat(
         let (b, c) = (elevations[j], elevations[k]);
         let panel = match (rise[j] > 0, rise[k] > 0) {
             (false, false) => {
-                let (s, local_angle) = geometry.slope(facet, [a.into(), b.into(), c.into()]);
+                let (s, local_angle) = geometry.slope(facet, [a, b, c].map(|z| heights.value(z)));
                 if s >= 0.0 {
                     if b <= a {
                         direction = Some(azimuth(facet, local_angle));
@@ -342,5 +367,68 @@ mod tests {
         let flow = dinf_flow(grid, elevations, -9999.0, &[(1.0, 1.0)], true);
         assert_eq!(flow.angle[center], ANGLE_NODATA);
         assert_eq!(flow.slope.unwrap()[center], 0.0);
+    }
+
+    /// Runs the first flat pass, raises every cell still unresolved and its
+    /// flat by `lift` levels, as if it lay that much farther from its outlet,
+    /// and finishes the remaining passes.
+    fn routed_with_lift(grid: Grid, fel: &[f32], lift: i64) -> (Vec<f32>, usize) {
+        let facets = Facets::new((1.0, 1.0));
+        let mut z = fel.to_vec();
+        let mut angle = vec![ANGLE_NODATA; grid.cells()];
+        for y in 1..grid.height() - 1 {
+            for x in 1..grid.width() - 1 {
+                let i = y * grid.width() + x;
+                angle[i] = steep_cell(grid, fel, -9999.0, i, &facets).0;
+            }
+        }
+        let mut flats: Vec<u32> = (0..grid.cells() as u32)
+            .filter(|&i| angle[i as usize] == FLAT)
+            .collect();
+        let mut heights = Heights::Elevations;
+        let mut passes = 0;
+        while !flats.is_empty() {
+            let before = flats.len();
+            resolve_flats(grid, &mut z, heights, &mut angle, &mut flats, |_| &facets);
+            heights = Heights::Levels;
+            passes += 1;
+            if flats.len() == before {
+                break;
+            }
+            if passes == 1 {
+                for z in &mut z {
+                    let level = heights.value(*z) as i64;
+                    if level > 1 {
+                        *z = encode(level + lift);
+                    }
+                }
+            }
+        }
+        (angle, passes)
+    }
+
+    #[test]
+    fn flat_passes_stay_exact_above_two_to_the_24() {
+        let (w, h) = (61, 47);
+        let grid = Grid::new(w, h).unwrap();
+        let mut fel = vec![9.0f32; w * h];
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let block = (x * 7 + y * 13 + x * y) % 23 == 0;
+                fel[y * w + x] = if block { 9.0 } else { 5.0 };
+            }
+        }
+        fel[w] = 1.0;
+        let spacing = [(1.0, 1.0)];
+        let (expected, passes) = routed_with_lift(grid, &fel, 0);
+        assert!(passes > 1, "{passes} passes");
+        let flow = dinf_flow(grid, fel.clone(), -9999.0, &spacing, false);
+        assert_eq!(expected, flow.angle);
+        for lift in [1 << 24, (1 << 24) + 1, 1 << 25, 1 << 30] {
+            let (got, _) = routed_with_lift(grid, &fel, lift);
+            let area = crate::try_area_dinf(grid, &got, ANGLE_NODATA, &spacing, None, false);
+            assert_eq!(area.err(), None, "lift {lift}");
+            assert!(got == expected, "lift {lift} changed the angles");
+        }
     }
 }

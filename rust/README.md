@@ -367,11 +367,24 @@ area grid (6). The CLI streams sd8 to disk in row blocks before routing flats
 and then reuses the filled grid as the flats' artificial surface, so neither
 needs its own grid. Flat increments use 16-bit halves. A pass whose
 breadth-first distance inside a flat would exceed 65,533 cells repeats with
-32-bit halves (8 bytes per cell).
+32-bit halves (8 bytes per cell). Every pass after the first uses the levels of
+the one before as elevations; they are stored exactly in the 4 bytes of an
+elevation, up to level 2,130,706,431, beyond which the run stops with an error.
 
 Tiled runs stay within `--max-memory`. Their tile loops run on plain worker
 threads (`tiling::workers`), one per Rayon thread, never as Rayon jobs, so a
 GeoTIFF read inside a tile cannot start further tiles on the waiting thread.
+
+## Cyclic flow directions
+
+`aread8` and `areadinf` refuse directions or angles that contain a cycle (cells
+that drain back to themselves), in memory and tiled, before writing an area.
+The error gives the number of cells and the first one's column and row: for D8
+the cells on cycles, for D-infinity the cells on or downstream of one. C++
+TauDEM leaves these cells nodata and exits 0. `d8flowdir` and `dinfflowdir`
+are not known to produce cycles; they can come from edited rasters or other
+software. A D8 code 0 is not a cycle: as in C++, the cell southeast of it and
+everything downstream stay nodata. `dinfdistdown` does not check for cycles.
 
 ## Algorithm sources
 

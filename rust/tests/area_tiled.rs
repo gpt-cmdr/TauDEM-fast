@@ -48,8 +48,12 @@ fn run_tiled(
     (out.into_inner().unwrap(), stats)
 }
 
+/// The random grids hold cycles, whose nodata must match too.
 fn options(f: &Fixture) -> AreaOptions {
-    AreaOptions::new(f.check_contamination)
+    AreaOptions {
+        allow_cycles: true,
+        ..AreaOptions::new(f.check_contamination)
+    }
 }
 
 fn ad8_stage(

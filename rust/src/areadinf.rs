@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use rayon::prelude::*;
 
-use crate::{Grid, OPPOSITE, SCALAR_NODATA, dinf::PI, missing, profile};
+use crate::{FlowCycle, Grid, OPPOSITE, SCALAR_NODATA, dinf::PI, missing, profile};
 
 const COUNT: u8 = 15;
 const EDGE: u8 = 128;
@@ -12,6 +12,9 @@ const INACTIVE: u8 = u8::MAX;
 
 /// Specific catchment area. Local input is the row's cell width, or the raw
 /// weight sample when a weight raster is provided.
+///
+/// As in C++ AreaDinf, cells on or downstream of a flow cycle silently stay
+/// nodata; [`try_area_dinf`] refuses them.
 pub fn area_dinf(
     grid: Grid,
     angles: &[f32],
@@ -28,12 +31,48 @@ pub fn area_dinf(
     }
 }
 
+/// [`area_dinf`], or an error when the angles contain a flow cycle.
+pub fn try_area_dinf(
+    grid: Grid,
+    angles: &[f32],
+    nodata: f32,
+    spacing: &[(f64, f64)],
+    weights: Option<&[f32]>,
+    check_contamination: bool,
+) -> Result<Vec<f32>, FlowCycle> {
+    let result = accumulate(grid, angles, nodata, spacing, weights, check_contamination);
+    result.check_cycles(grid)?;
+    Ok(if check_contamination {
+        result.into_checked()
+    } else {
+        result.unchecked
+    })
+}
+
 pub struct DualDinfArea {
     pub unchecked: Vec<f32>,
     state: Vec<u8>,
 }
 
 impl DualDinfArea {
+    /// Cells still waiting for an upstream cell after the traversal are on
+    /// a cycle or downstream of one.
+    fn check_cycles(&self, grid: Grid) -> Result<(), FlowCycle> {
+        let mut waiting = self
+            .state
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s != INACTIVE && s & COUNT != 0)
+            .map(|(i, _)| i);
+        match waiting.next() {
+            Some(first) => Err(FlowCycle::Dinf {
+                cells: 1 + waiting.count() as u64,
+                first: (first % grid.width(), first / grid.width()),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Whether this cell is missing from the edge-checked result.
     pub fn checked_missing(&self, cell: usize) -> bool {
         self.unchecked[cell] == SCALAR_NODATA || self.state[cell] & EDGE != 0
@@ -63,6 +102,19 @@ pub fn area_dinf_dual(
     weights: Option<&[f32]>,
 ) -> DualDinfArea {
     accumulate(grid, angles, nodata, spacing, weights, true)
+}
+
+/// [`area_dinf_dual`], or an error when the angles contain a flow cycle.
+pub fn try_area_dinf_dual(
+    grid: Grid,
+    angles: &[f32],
+    nodata: f32,
+    spacing: &[(f64, f64)],
+    weights: Option<&[f32]>,
+) -> Result<DualDinfArea, FlowCycle> {
+    let result = area_dinf_dual(grid, angles, nodata, spacing, weights);
+    result.check_cycles(grid)?;
+    Ok(result)
 }
 
 pub(crate) struct Fractions {
