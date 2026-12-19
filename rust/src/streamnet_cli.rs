@@ -7,6 +7,8 @@ use crate::{
     io::{Product, Raster, Result, write},
 };
 use taudem_fast::{
+    Grid,
+    geodesic::upstream_d8,
     profile,
     streamnet::{
         StreamGeometry, StreamOptions, StreamSample, WATERSHED_NODATA, stream_cells, streamnet,
@@ -74,6 +76,32 @@ pub fn run(options: &HashMap<&str, &str>, timings: &mut Timings) -> Result<u64> 
     } else {
         grid.height() / 2
     }];
+    let mut cell_area = dx * dy;
+    let true_cells = source_raster.area_cells(
+        options.contains_key("--geodesic-area"),
+        |rows: &[(f64, f64)]| {
+            let share = |(x, y): (f64, f64)| x * y / cell_area;
+            let areas = || rows.iter().copied().map(share);
+            format!(
+                "geographic CRS: as in C++ TauDEM, StreamNet gives every cell the area of the \
+                 middle row's cell, but the true cell areas on this grid are {:.4} to {:.4} \
+                 times it. Use --geodesic-area for true WGS84 cell areas, or a projected DEM.",
+                areas().fold(f64::INFINITY, f64::min),
+                areas().fold(0.0, f64::max)
+            )
+        },
+    )?;
+    if let Some(cells) = true_cells {
+        true_areas(
+            grid,
+            &direction,
+            &cells,
+            area.nodata(),
+            cell_area,
+            &mut samples,
+        )?;
+        cell_area = 1.0;
+    }
     let geometry = StreamGeometry {
         transform: filled.header.geo_transform(),
         geographic: source_raster.header.crs().is_geographic(),
@@ -93,7 +121,7 @@ pub fn run(options: &HashMap<&str, &str>, timings: &mut Timings) -> Result<u64> 
             single_watershed: options.contains_key("-sw"),
             geometry,
             spacing: &spacing,
-            cell_area: dx * dy,
+            cell_area,
         },
     )?;
     drop(span);
@@ -126,6 +154,41 @@ pub fn run(options: &HashMap<&str, &str>, timings: &mut Timings) -> Result<u64> 
     timings.write += start.elapsed();
     profile::count("streamnet.links", network.links.len() as u64);
     Ok(grid.cells() as u64)
+}
+
+/// Replaces the AreaD8 cell counts of `samples` by the true areas in square
+/// metres upstream along `direction`. A nodata count keeps the value C++
+/// StreamNet gives it, nodata times `cell_area`.
+fn true_areas(
+    grid: Grid,
+    direction: &[u8],
+    cells: &[(f64, f64)],
+    nodata: f32,
+    cell_area: f64,
+    samples: &mut [StreamSample],
+) -> Result<()> {
+    /// Float32 counts are exact up to here.
+    const EXACT: u32 = 1 << 24;
+    let (count, area) = upstream_d8(grid, direction, cells);
+    for sample in samples {
+        let cell = sample.cell as usize;
+        let (given, count) = (sample.area, count[cell]);
+        sample.area = if given == nodata {
+            (f64::from(given) * cell_area) as f32
+        } else if given == count as f32 || (count > EXACT && given >= EXACT as f32) {
+            area[cell] as f32
+        } else {
+            return Err(format!(
+                "--geodesic-area sums cell areas along -p, so -ad8 must be the cell count of the \
+                 same -p, without weights or outlets: at column {}, row {} -ad8 is {given} and -p \
+                 gives {count}",
+                cell % grid.width(),
+                cell / grid.width()
+            )
+            .into());
+        };
+    }
+    Ok(())
 }
 
 fn sample_raster(

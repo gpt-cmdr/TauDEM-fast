@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use taudem_fast::area_tiled::AreaOptions;
-use taudem_fast::areadinf_tiled::area_dinf_tiled;
+use taudem_fast::areadinf_tiled::{area_dinf_tiled, area_dinf_tiled_geodesic, geodesic_bytes};
 use taudem_fast::dinf_tiled::{dinf_flow_tiled, perimeter_bytes};
 use taudem_fast::pipeline_tiled::plan;
 use taudem_fast::tiling::{
@@ -14,7 +14,7 @@ use taudem_fast::tiling::{
 use taudem_fast::{ANGLE_NODATA, SCALAR_NODATA};
 
 use crate::Timings;
-use crate::io::{Raster, Result, band_bytes, tile_writer};
+use crate::io::{Raster, Result, band_bytes, sca_warning, tile_writer};
 
 fn load(
     raster: &mut Raster,
@@ -57,6 +57,11 @@ pub fn run(
     let (width, height) = raster.dimensions();
     let nodata = raster.nodata();
     let spacing = raster.spacing()?;
+    let cells = if flow || weights.is_some() {
+        None
+    } else {
+        raster.area_cells(flags.contains_key("--geodesic-area"), sca_warning)?
+    };
     let header = raster.header.clone();
     let check = !flags.contains_key("-nc");
     let area = AreaOptions::new(check);
@@ -79,7 +84,12 @@ pub fn run(
     let reserve = |spec: TileSpec| {
         let (w, h) = spec.tile_size();
         let read = weights.as_ref().map_or(0, |wgt| band_bytes(wgt, w, h));
-        perimeter_bytes(spec) + band_bytes(&raster, w, h).max(read)
+        let wide = if cells.is_some() {
+            geodesic_bytes(spec, workers::threads())
+        } else {
+            0
+        };
+        perimeter_bytes(spec) + wide + band_bytes(&raster, w, h).max(read)
     };
     let budget = execution.memory_budget();
     let reduced = ExecutionOptions {
@@ -156,16 +166,32 @@ pub fn run(
         out.finish()?.record_profile("dinf_angle");
         timing.write = start.elapsed();
     } else {
-        let areas = area_dinf_tiled(
-            spec,
-            plan.workers,
-            &spacing,
-            &input,
-            &borders,
-            nodata,
-            weighting.as_ref(),
-        )?;
-        drop((input, borders, weighting));
+        let take: Box<dyn Fn(_) -> _> = if let Some(cells) = &cells {
+            // Its angles, still in `input`, give the width across the flow.
+            let areas = area_dinf_tiled_geodesic(
+                spec,
+                plan.workers,
+                &spacing,
+                cells,
+                &input,
+                &borders,
+                nodata,
+            )?;
+            Box::new(move |id| areas.take(id))
+        } else {
+            let areas = area_dinf_tiled(
+                spec,
+                plan.workers,
+                &spacing,
+                &input,
+                &borders,
+                nodata,
+                weighting.as_ref(),
+            )?;
+            input.clear();
+            Box::new(move |id| areas.take(id))
+        };
+        drop((borders, weighting));
         timing.stage("AreaDinf", start);
         let start = Instant::now();
         let out = writer("-sca", SCALAR_NODATA)?;
@@ -174,7 +200,7 @@ pub fn run(
             .then(|| writer("--sca-nc", SCALAR_NODATA))
             .transpose()?;
         for id in spec.row_major() {
-            let (raw, checked) = areas.take(id)?;
+            let (raw, checked) = take(id)?;
             out.submit_region(spec.rect(id), if check { &checked } else { &raw })?;
             if let Some(out) = &unchecked {
                 out.submit_region(spec.rect(id), &raw)?;

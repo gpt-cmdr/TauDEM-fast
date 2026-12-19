@@ -124,7 +124,10 @@ mpiexec -n 8 StreamNet -fel ... -p ... -ad8 ... -src ... -ord ... -tree ... -coo
     unit and refuse others with `CRS_OR_UNITS_UNVERIFIED`. The raster tools
     accept geographic DEMs (TauDEM's latitude-dependent cell lengths), so a
     geographic DEM can run through `pipeline`/`streamnet` but must be
-    reprojected for `delineate`.
+    reprojected for `delineate`. On a geographic CRS `areadinf`,
+    `pipeline --dinf` and `streamnet` warn that TauDEM's areas are distorted.
+    After 0.1.2, `--geodesic-area` gives true WGS84 areas instead; do not use
+    it when C++ equivalence is required.
 
 ## 5. Size the run
 

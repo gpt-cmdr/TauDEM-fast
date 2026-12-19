@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Warn on stderr when `areadinf`, `pipeline --dinf` or `streamnet` runs on a
+  geographic CRS, where C++ TauDEM's areas are wrong: 0.709 times the true
+  specific catchment area for flow to the south at 45 degrees N, and up to 10%
+  off in StreamNet on a grid covering 10 degrees of latitude. `pipeline
+  --cell-area-sqft` warns there too. Default output is unchanged and the exit
+  code stays 0.
+- Add `--geodesic-area` to those commands: areas come from each cell's true size
+  on the WGS84 ellipsoid, in memory and tiled. It changes nothing on a projected
+  CRS. It is not a TauDEM result. See [TauDEM behavior](docs/upstream-behavior.md).
 - Fix routing cycles on flats more than 2^24 (16,777,216) levels deep.
   `d8flowdir`, `dinfflowdir` and the commands that include them kept the levels
   of one flat pass as Float32 elevations for the next, so neighboring levels

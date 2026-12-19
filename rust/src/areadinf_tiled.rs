@@ -9,9 +9,12 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use crate::areadinf::Fractions;
+use crate::areadinf::{Fractions, Total, no_total};
 use crate::dinf_tiled::{COMPRESSED, Frame, schedule_neighbors};
-use crate::tiling::{BorderTable, Error, Result, TileId, TileSpec, TileStore, workers};
+use crate::geodesic::specific_area;
+use crate::tiling::{
+    BorderTable, Error, Result, TileElement, TileId, TileSpec, TileStore, workers,
+};
 use crate::{FlowCycle, OPPOSITE, SCALAR_NODATA, missing, profile};
 
 const COUNT: u16 = 15;
@@ -44,35 +47,38 @@ fn waiting_sources(frame: &Frame, state: &[u16], i: usize) -> u8 {
     mask
 }
 
-struct Solve<'a> {
+struct Solve<'a, T: Total + TileElement> {
     spec: TileSpec,
     angles: &'a TileStore<f32>,
     directions: &'a BorderTable<f32>,
     spacing: Vec<Fractions>,
     nodata: f32,
     weights: Option<&'a TileStore<f32>>,
-    area: TileStore<f32>,
+    /// Cell width and height per row, to accumulate cell areas.
+    cells: Option<&'a [(f64, f64)]>,
+    area: TileStore<T>,
     state: TileStore<u16>,
-    border: BorderTable<u64>,
+    border: BorderTable<T::Packed>,
     waiting: BorderTable<u8>,
     /// Cells with an angle.
     active: AtomicU64,
 }
 
-impl Solve<'_> {
+impl<T: Total + TileElement> Solve<'_, T> {
     fn visit(&self, id: TileId, initialize: bool) -> Result<(usize, bool)> {
         let frame = Frame::new(self.spec, id)?;
         let grid = frame.grid;
         let stride = grid.width();
         if !initialize {
             // Check the perimeter before touching the tile's spillable layers.
-            let ring = self.border.ring(id, 0);
+            let ring = self.border.ring(id, T::Packed::default());
             let waiting = self.waiting.read(id);
             if !frame.perimeter().any(|i| {
                 let mask = waiting.get(i % stride - 1, i / stride - 1).unwrap();
                 mask != 0
                     && (1..9).all(|k| {
-                        mask & (1 << (k - 1)) == 0 || frame.ring_cell(&ring, grid.offset(i, k)) != 0
+                        mask & (1 << (k - 1)) == 0
+                            || frame.ring_cell(&ring, grid.offset(i, k)) != T::Packed::default()
                     })
             }) {
                 return Ok((0, false));
@@ -88,28 +94,27 @@ impl Solve<'_> {
         let angle = frame.load(id, self.angles, self.directions, self.nodata)?;
         let mut core_state = Vec::new();
         let mut core_area = Vec::new();
+        let nodata = T::round(f64::from(SCALAR_NODATA));
         let (mut state, mut area) = if initialize {
-            (
-                vec![INACTIVE; grid.cells()],
-                vec![SCALAR_NODATA; grid.cells()],
-            )
+            (vec![INACTIVE; grid.cells()], vec![nodata; grid.cells()])
         } else {
             self.state.get_into(id, &mut core_state)?;
             self.area.get_into(id, &mut core_area)?;
             (
                 frame.expand(&core_state, INACTIVE),
-                frame.expand(&core_area, SCALAR_NODATA),
+                frame.expand(&core_area, nodata),
             )
         };
-        let mut border = vec![0u64; grid.cells()];
+        let mut border = vec![T::Packed::default(); grid.cells()];
         self.border
-            .fill_halo_ring(id, &frame.halo, &mut border, 0)?;
+            .fill_halo_ring(id, &frame.halo, &mut border, T::Packed::default())?;
         for (i, (&a, s)) in angle.iter().zip(&mut state).enumerate() {
             if !missing(a, self.nodata) && (initialize || !frame.owns(i)) {
                 let directions = u16::from(params(i).directions(a)) << 8;
-                *s = directions | (border[i] >> 32) as u16;
+                let (total, done) = T::unpack(border[i]);
+                *s = directions | done;
                 if *s & DONE != 0 {
-                    area[i] = f32::from_bits(border[i] as u32);
+                    area[i] = total;
                 }
             }
         }
@@ -162,26 +167,31 @@ impl Solve<'_> {
         let mut changed = false;
         while let Some(i) = queue.pop_front().map(|i| i as usize) {
             settled += 1;
-            let mut sum = 0.0f32;
+            let mut sum = T::round(0.0);
             let mut edge = state[i] & EDGE;
             for k in 1..9 {
                 let j = grid.offset(i, k);
                 let from = inbound(k);
                 if receives(state[j], from) {
-                    let upstream = area[j];
-                    if (upstream - SCALAR_NODATA).abs() < 1.0e-5 {
+                    let upstream: f64 = area[j].into();
+                    if no_total(upstream) {
                         edge = EDGE;
                     } else {
                         edge |= state[j] & EDGE;
                         let p = params(j).proportion(angle[j], from);
-                        sum = (f64::from(sum) + p * f64::from(upstream)) as f32;
+                        sum = T::round(sum.into() + p * upstream);
                     }
                 }
             }
-            area[i] = match &weights {
-                Some(w) => sum + w[i],
-                None => (f64::from(sum) + params(i).width) as f32,
+            let own = match (&weights, self.cells) {
+                (Some(w), _) => f64::from(w[i]),
+                (None, Some(cells)) => {
+                    let (dx, dy) = cells[frame.row(i)];
+                    dx * dy
+                }
+                (None, None) => params(i).width,
             };
+            area[i] = T::round(sum.into() + own);
             state[i] |= DONE | edge;
 
             let mut routes = state[i] >> 8;
@@ -201,7 +211,7 @@ impl Solve<'_> {
                     }
                 } else {
                     changed = true;
-                    border[i] = (u64::from(DONE | edge) << 32) | u64::from(area[i].to_bits());
+                    border[i] = area[i].pack(DONE | edge);
                 }
             }
         }
@@ -209,7 +219,10 @@ impl Solve<'_> {
         if changed {
             self.border.update(id, |out| {
                 let stride = grid.width();
-                for i in frame.perimeter().filter(|&i| border[i] != 0) {
+                for i in frame
+                    .perimeter()
+                    .filter(|&i| border[i] != T::Packed::default())
+                {
                     out.set(i % stride - 1, i / stride - 1, border[i]);
                 }
             });
@@ -259,6 +272,10 @@ impl Solve<'_> {
     }
 }
 
+fn missing_tile(id: TileId) -> Error {
+    Error::Invalid(format!("missing D-infinity area tile {id:?}"))
+}
+
 pub struct TiledDinfArea {
     area: TileStore<f32>,
     state: TileStore<u16>,
@@ -267,16 +284,51 @@ pub struct TiledDinfArea {
 impl TiledDinfArea {
     /// Takes a completed tile and forms the checked samples by masking it.
     pub fn take(&self, id: TileId) -> Result<(Vec<f32>, Vec<f32>)> {
-        let missing =
-            || crate::tiling::Error::Invalid(format!("missing D-infinity area tile {id:?}"));
-        let values = self.area.take(id)?.ok_or_else(missing)?;
-        let state = self.state.take(id)?.ok_or_else(missing)?;
-        let checked = values
-            .iter()
-            .zip(state)
-            .map(|(&v, s)| if s & EDGE != 0 { SCALAR_NODATA } else { v })
+        let values = self.area.take(id)?.ok_or_else(|| missing_tile(id))?;
+        mask(values, &self.state, id)
+    }
+}
+
+/// The unchecked samples of a tile and the same with nodata on edge cells.
+fn mask(values: Vec<f32>, state: &TileStore<u16>, id: TileId) -> Result<(Vec<f32>, Vec<f32>)> {
+    let state = state.take(id)?.ok_or_else(|| missing_tile(id))?;
+    let checked = values
+        .iter()
+        .zip(state)
+        .map(|(&v, s)| if s & EDGE != 0 { SCALAR_NODATA } else { v })
+        .collect();
+    Ok((values, checked))
+}
+
+/// Contributing areas in square metres from [`area_dinf_tiled_geodesic`].
+pub struct TiledGeodesicArea<'a> {
+    spec: TileSpec,
+    angles: &'a TileStore<f32>,
+    cells: &'a [(f64, f64)],
+    area: TileStore<f64>,
+    state: TileStore<u16>,
+}
+
+impl TiledGeodesicArea<'_> {
+    /// Takes a completed tile, with its angles, as specific catchment area:
+    /// the unchecked and the checked samples.
+    pub fn take(&self, id: TileId) -> Result<(Vec<f32>, Vec<f32>)> {
+        let area = self.area.take(id)?.ok_or_else(|| missing_tile(id))?;
+        let angles = self.angles.take(id)?.ok_or_else(|| missing_tile(id))?;
+        let rect = self.spec.rect(id);
+        let values = area
+            .into_iter()
+            .zip(angles)
+            .enumerate()
+            .map(|(i, (area, angle))| {
+                if no_total(area) {
+                    SCALAR_NODATA
+                } else {
+                    specific_area(area, angle, self.cells[rect.y + i / rect.width])
+                }
+            })
             .collect();
-        Ok((values, checked))
+        mask(values, &self.state, id)
     }
 }
 
@@ -291,17 +343,73 @@ pub fn area_dinf_tiled(
     nodata: f32,
     weights: Option<&TileStore<f32>>,
 ) -> Result<TiledDinfArea> {
+    let (area, state) = totals(
+        spec, threads, spacing, angles, directions, nodata, weights, None,
+    )?;
+    Ok(TiledDinfArea { area, state })
+}
+
+/// Tiled [`crate::try_area_dinf_geodesic`], with the same result.
+pub fn area_dinf_tiled_geodesic<'a>(
+    spec: TileSpec,
+    threads: usize,
+    spacing: &[(f64, f64)],
+    cells: &'a [(f64, f64)],
+    angles: &'a TileStore<f32>,
+    directions: &BorderTable<f32>,
+    nodata: f32,
+) -> Result<TiledGeodesicArea<'a>> {
+    assert_eq!(cells.len(), spec.raster_height());
+    let (area, state) = totals(
+        spec,
+        threads,
+        spacing,
+        angles,
+        directions,
+        nodata,
+        None,
+        Some(cells),
+    )?;
+    Ok(TiledGeodesicArea {
+        spec,
+        angles,
+        cells,
+        area,
+        state,
+    })
+}
+
+/// Bytes [`area_dinf_tiled_geodesic`] needs beyond [`area_dinf_tiled`]: wider
+/// perimeter values, and Float64 areas in each worker's tile buffers.
+pub fn geodesic_bytes(spec: TileSpec, threads: usize) -> u64 {
+    let (w, h) = spec.tile_size();
+    spec.tile_count() as u64 * 16 * (w + h) as u64
+        + threads as u64 * 16 * ((w + 2) * (h + 2)) as u64
+}
+
+#[allow(clippy::too_many_arguments)]
+fn totals<T: Total + TileElement>(
+    spec: TileSpec,
+    threads: usize,
+    spacing: &[(f64, f64)],
+    angles: &TileStore<f32>,
+    directions: &BorderTable<f32>,
+    nodata: f32,
+    weights: Option<&TileStore<f32>>,
+    cells: Option<&[(f64, f64)]>,
+) -> Result<(TileStore<T>, TileStore<u16>)> {
     let cache = angles.cache();
-    let solve = Solve {
+    let solve = Solve::<T> {
         spec,
         angles,
         directions,
         spacing: spacing.iter().copied().map(Fractions::new).collect(),
         nodata,
         weights,
+        cells,
         area: cache.store("areadinf.area", COMPRESSED),
         state: cache.store("areadinf.state", COMPRESSED),
-        border: BorderTable::new(spec, 0),
+        border: BorderTable::new(spec, T::Packed::default()),
         waiting: BorderTable::new(spec, 0),
         active: AtomicU64::new(0),
     };
@@ -330,8 +438,5 @@ pub fn area_dinf_tiled(
     if settled != solve.active.load(Relaxed) {
         return Err(Error::Invalid(solve.cycle()?.to_string()));
     }
-    Ok(TiledDinfArea {
-        area: solve.area,
-        state: solve.state,
-    })
+    Ok((solve.area, solve.state))
 }
