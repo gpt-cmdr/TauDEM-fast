@@ -19,7 +19,9 @@
 //!    themselves contain a cycle, even when the tile-to-tile graph has
 //!    cycles (a river A → B → C → A → B). Kahn's algorithm propagates exact
 //!    `u64` counts and the nodata state; nodes left on or below a cycle are
-//!    blocked, as cycles are in memory.
+//!    blocked, as cycles are in memory. Unless [`AreaOptions::allow_cycles`]
+//!    is set, a cycle inside a tile or across tiles is an error here, before
+//!    any area is delivered.
 //! 3. **Replay** (only when some exit with an inflow exceeds 2^24 cells):
 //!    the few tiles holding such exits are read again and their f32 values
 //!    are recomputed by small programs, in the perimeter graph's
@@ -89,11 +91,12 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+use crate::cycle;
 use crate::tiling::{
     BorderTable, Error, HaloWindow, Rect, Result, StoreOptions, Tier, TileCache, TileId, TileSpec,
     TileStats, TileStore, workers,
 };
-use crate::{DIRECTION_NODATA, DX, DY, OPPOSITE, SCALAR_NODATA, profile};
+use crate::{DIRECTION_NODATA, DX, DY, FlowCycle, OPPOSITE, SCALAR_NODATA, profile};
 
 /// The largest count whose every `f32` partial sum is exact: 2^24.
 pub const F32_EXACT_LIMIT: u64 = 1 << 24;
@@ -136,6 +139,9 @@ pub struct AreaOptions {
     /// `f32` (at most [`F32_EXACT_LIMIT`], the default). Lower values only
     /// replay more; tests use them to exercise the replay on small rasters.
     pub replay_above: u64,
+    /// Leave cells on a cycle of directions nodata, as C++ AreaD8 does,
+    /// instead of refusing the directions (the default).
+    pub allow_cycles: bool,
 }
 
 impl AreaOptions {
@@ -145,6 +151,7 @@ impl AreaOptions {
             dual_output: false,
             arithmetic: Arithmetic::TauDem,
             replay_above: F32_EXACT_LIMIT,
+            allow_cycles: false,
         }
     }
 
@@ -483,6 +490,8 @@ pub struct TileSummary {
     exits: Vec<Exit>,
     entries: Vec<Entry>,
     cells: u64,
+    /// Cells on cycles inside the tile, and the core-local index of the first.
+    cycle: Option<(u64, u32)>,
 }
 
 impl TileSummary {
@@ -530,6 +539,21 @@ pub fn tile_area_pass1(
         accumulate(&g, dir, &mut scratch.state, &mut scratch.counts, options);
     }
 
+    // Cells left unvisited are on a cycle or held up by the code-0 quirk.
+    // Halo cells are inactive, so they end every path here.
+    let state = &scratch.state;
+    let visited = state.iter().fold(INACTIVE, |all, s| all & s) != 0;
+    let cycle = if visited || options.allow_cycles {
+        None
+    } else {
+        cycle::find(
+            g.cells(),
+            |i| state[i] & INACTIVE == 0,
+            |i| (dir[i] != 0).then(|| g.step(i, dir[i].into())),
+        )
+        .map(|(cells, first)| (cells, g.local(first)))
+    };
+
     let mut exits = Vec::new();
     g.for_perimeter(|lx, ly| {
         let i = g.at(lx, ly);
@@ -559,6 +583,7 @@ pub fn tile_area_pass1(
         exits,
         entries: Vec::new(),
         cells,
+        cycle,
     };
     let AreaScratch {
         state, area, path, ..
@@ -902,6 +927,12 @@ impl AreaTiles {
             );
         }
         let graph = Graph::build(&spec, &summaries, &offsets)?;
+        let mut cycles = Cycles::default();
+        for (t, s) in summaries.iter().enumerate() {
+            if let Some((cells, first)) = s.cycle {
+                cycles.add(&spec, spec.id_at(t), cells, first);
+            }
+        }
         stats.bytes = summaries
             .iter()
             .map(|s| (s.exits.capacity() * size_of::<Exit>() + s.entries.capacity() * 8) as u64)
@@ -913,6 +944,7 @@ impl AreaTiles {
             local,
             value: local_value,
             count: mut exact,
+            step,
             target,
             preds,
         } = graph;
@@ -956,6 +988,28 @@ impl AreaTiles {
                     stats.cycle_nodes += 1;
                 }
             }
+            if !options.allow_cycles {
+                // Each node left starts a stretch of a cycle in the tile
+                // it drains to, which ends at one of that tile's exits.
+                let mut stretches: Vec<(usize, u32)> = (0..n)
+                    .filter(|&i| !done[i])
+                    .map(|i| {
+                        let t = offsets.partition_point(|&o| o as usize <= i) - 1;
+                        let rect = spec.rect(spec.id_at(t));
+                        let k = step[i] as usize;
+                        let x = rect.x + local[i] as usize % rect.width;
+                        let y = rect.y + local[i] as usize / rect.width;
+                        let (id, entry) =
+                            spec.locate(x.wrapping_add_signed(DX[k]), y.wrapping_add_signed(DY[k]));
+                        (spec.index(id), entry)
+                    })
+                    .collect();
+                stretches.sort_unstable();
+                cycles.trace(&spec, &stretches, source)?;
+            }
+        }
+        if let Some(cycle) = cycles.found() {
+            return Err(Error::Invalid(cycle.to_string()));
         }
         stats.edges = target.iter().filter(|&&t| t != NONE).count() as u64;
         stats.inflow_nodes = preds.iter().filter(|&&p| p > 0).count() as u64;
@@ -1036,11 +1090,71 @@ impl AreaTiles {
     }
 }
 
+/// The cells on cycles found so far.
+#[derive(Default)]
+struct Cycles {
+    cells: u64,
+    /// (row, column) of the first in row-major order.
+    first: Option<(usize, usize)>,
+}
+
+impl Cycles {
+    fn add(&mut self, spec: &TileSpec, id: TileId, cells: u64, local: u32) {
+        let rect = spec.rect(id);
+        let at = (
+            rect.y + local as usize / rect.width,
+            rect.x + local as usize % rect.width,
+        );
+        self.cells += cells;
+        self.first = Some(self.first.map_or(at, |first| first.min(at)));
+    }
+
+    /// Adds the cells of cycles that cross tiles: each stretch is a tile and
+    /// the core-local cell where a cycle enters it. Sorted by tile.
+    fn trace(
+        &mut self,
+        spec: &TileSpec,
+        stretches: &[(usize, u32)],
+        source: &dyn DirectionSource,
+    ) -> Result<()> {
+        let mut dir = Vec::new();
+        for group in stretches.chunk_by(|a, b| a.0 == b.0) {
+            let id = spec.id_at(group[0].0);
+            let halo = spec.halo_window(id);
+            let g = Geom::new(&halo)?;
+            source.read_halo(id, &halo, &mut dir)?;
+            check_buffer(&g, &dir)?;
+            for &(_, entry) in group {
+                let (mut lx, mut ly) = (entry as usize % g.w, entry as usize / g.w);
+                loop {
+                    self.add(spec, id, 1, (ly * g.w + lx) as u32);
+                    let k = dir[g.at(lx, ly)] as usize;
+                    if g.outside(lx, ly, k) {
+                        break;
+                    }
+                    lx = lx.wrapping_add_signed(DX[k]);
+                    ly = ly.wrapping_add_signed(DY[k]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn found(&self) -> Option<FlowCycle> {
+        self.first.map(|(row, column)| FlowCycle::D8 {
+            cells: self.cells,
+            first: (column, row),
+        })
+    }
+}
+
 /// The perimeter graph: one node per exit, numbered tile by tile.
 struct Graph {
     local: Vec<u32>,
     value: Vec<f32>,
     count: Vec<u64>,
+    /// Each exit's direction.
+    step: Vec<u8>,
     target: Vec<u32>,
     preds: Vec<u32>,
 }
@@ -1051,11 +1165,13 @@ impl Graph {
         let mut local = Vec::with_capacity(n);
         let mut value = Vec::with_capacity(n);
         let mut count = Vec::with_capacity(n);
+        let mut step = Vec::with_capacity(n);
         for s in summaries {
             for e in &s.exits {
                 local.push(e.local);
                 value.push(e.value);
                 count.push(e.count);
+                step.push(e.k);
             }
         }
         let targets: Vec<Vec<u32>> = summaries
@@ -1103,6 +1219,7 @@ impl Graph {
             local,
             value,
             count,
+            step,
             target,
             preds,
         })
@@ -1110,7 +1227,7 @@ impl Graph {
 
     fn bytes(&self) -> u64 {
         // Plus the solve's exact, poisoned, indegree and order arrays.
-        (self.local.capacity() * (4 + 4 + 8 + 4 + 4 + 8 + 1 + 4 + 4)) as u64
+        (self.local.capacity() * (4 + 4 + 8 + 1 + 4 + 4 + 8 + 1 + 4 + 4)) as u64
     }
 }
 
@@ -1535,7 +1652,8 @@ fn run_tiles<T: Sync>(
 /// Receives a tile's final areas: its core rectangle, row-major.
 pub type AreaSink<'a> = dyn Fn(TileId, Rect, &[f32]) -> Result<()> + Sync + 'a;
 
-/// Tiled AreaD8 of the codes `source` gives: Pass 1, the perimeter solve
+/// Tiled AreaD8 of the codes `source` gives, an error when they contain a
+/// cycle (unless [`AreaOptions::allow_cycles`]): Pass 1, the perimeter solve
 /// and Pass 2, with `sink` receiving each tile's final areas (its core
 /// rectangle, row-major) from the worker threads in any order.
 pub fn area_d8_tiled(

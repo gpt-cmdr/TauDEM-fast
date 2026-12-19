@@ -7,11 +7,12 @@
 //! even if the dependency graph of the tiles themselves contains cycles.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::areadinf::Fractions;
 use crate::dinf_tiled::{COMPRESSED, Frame, schedule_neighbors};
-use crate::tiling::{BorderTable, Result, TileId, TileSpec, TileStore, workers};
-use crate::{OPPOSITE, SCALAR_NODATA, missing, profile};
+use crate::tiling::{BorderTable, Error, Result, TileId, TileSpec, TileStore, workers};
+use crate::{FlowCycle, OPPOSITE, SCALAR_NODATA, missing, profile};
 
 const COUNT: u16 = 15;
 const EXTERNAL: u16 = 16;
@@ -54,6 +55,8 @@ struct Solve<'a> {
     state: TileStore<u16>,
     border: BorderTable<u64>,
     waiting: BorderTable<u8>,
+    /// Cells with an angle.
+    active: AtomicU64,
 }
 
 impl Solve<'_> {
@@ -112,10 +115,12 @@ impl Solve<'_> {
         }
         let mut queue = VecDeque::new();
         if initialize {
+            let mut active = 0;
             for i in frame.core() {
                 if state[i] == INACTIVE {
                     continue;
                 }
+                active += 1;
                 for k in 1..9 {
                     let j = grid.offset(i, k);
                     if state[j] == INACTIVE {
@@ -132,6 +137,7 @@ impl Solve<'_> {
                     queue.push_back(i as u32);
                 }
             }
+            self.active.fetch_add(active, Relaxed);
         }
         for i in frame.perimeter() {
             if state[i] & (EXTERNAL | COUNT | DONE) == EXTERNAL && external_ready(&frame, &state, i)
@@ -228,6 +234,29 @@ impl Solve<'_> {
         }
         Ok((settled, changed))
     }
+
+    /// The cells no visit could settle: those on or downstream of a cycle.
+    fn cycle(&self) -> Result<FlowCycle> {
+        let mut cells = 0;
+        let mut first = None;
+        let mut state = Vec::new();
+        for id in self.spec.row_major() {
+            self.state.get_into(id, &mut state)?;
+            let rect = self.spec.rect(id);
+            for (i, &s) in state.iter().enumerate() {
+                if s != INACTIVE && s & DONE == 0 {
+                    cells += 1;
+                    let at = (rect.y + i / rect.width, rect.x + i % rect.width);
+                    first = Some(first.map_or(at, |f| at.min(f)));
+                }
+            }
+        }
+        let (row, column) = first.unwrap_or_default();
+        Ok(FlowCycle::Dinf {
+            cells,
+            first: (column, row),
+        })
+    }
 }
 
 pub struct TiledDinfArea {
@@ -251,6 +280,8 @@ impl TiledDinfArea {
     }
 }
 
+/// Tiled AreaDinf. Angles that contain a flow cycle are an error, as in
+/// [`crate::try_area_dinf`].
 pub fn area_dinf_tiled(
     spec: TileSpec,
     threads: usize,
@@ -272,6 +303,7 @@ pub fn area_dinf_tiled(
         state: cache.store("areadinf.state", COMPRESSED),
         border: BorderTable::new(spec, 0),
         waiting: BorderTable::new(spec, 0),
+        active: AtomicU64::new(0),
     };
     let mut work: Vec<_> = (0..spec.tile_count()).collect();
     let mut rounds = 0;
@@ -295,6 +327,9 @@ pub fn area_dinf_tiled(
     profile::count("areadinf.tiled.rounds", rounds);
     profile::count("areadinf.tiled.visits", visits);
     profile::count("areadinf.tiled.settled_cells", settled);
+    if settled != solve.active.load(Relaxed) {
+        return Err(Error::Invalid(solve.cycle()?.to_string()));
+    }
     Ok(TiledDinfArea {
         area: solve.area,
         state: solve.state,

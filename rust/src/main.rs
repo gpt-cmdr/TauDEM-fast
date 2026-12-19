@@ -30,8 +30,8 @@ use taudem_fast::profile::{self, CountingAlloc};
 use taudem_fast::threshold::{STREAM_NODATA, threshold};
 use taudem_fast::tiling::{ExecutionMode, ExecutionOptions, TileSpec, auto_tile_size};
 use taudem_fast::{
-    ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8, area_d8_dual, area_dinf,
-    area_dinf_dual, d8_steep, dinf_flow, pit_remove,
+    ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, d8_steep, dinf_flow, pit_remove,
+    try_area_d8, try_area_d8_dual, try_area_dinf, try_area_dinf_dual,
 };
 use terrio::open_raster_lazy;
 
@@ -400,7 +400,7 @@ fn run(args: Vec<String>) -> Result<()> {
         // still needs the checked one: accumulate once for both.
         let unchecked_primary_cogs = cog_request.is_some() && !check_contamination;
         let area = if unchecked_primary_cogs {
-            let both = area_d8_dual(grid, direction);
+            let both = try_area_d8_dual(grid, direction)?;
             drop(span);
             timings.stage("AreaD8", start);
             let valid = valid.expect("valid cells kept for COGs");
@@ -410,7 +410,7 @@ fn run(args: Vec<String>) -> Result<()> {
             })?;
             both.unchecked
         } else if nc_path.is_some() && wants_primary {
-            let both = area_d8_dual(grid, direction);
+            let both = try_area_d8_dual(grid, direction)?;
             drop(span);
             timings.stage("AreaD8", start);
             output(
@@ -426,7 +426,7 @@ fn run(args: Vec<String>) -> Result<()> {
             timings.add("AreaD8 masking", start.elapsed());
             checked
         } else {
-            let area = area_d8(grid, direction, check_contamination && nc_path.is_none());
+            let area = try_area_d8(grid, direction, check_contamination && nc_path.is_none())?;
             drop(span);
             timings.stage("AreaD8", start);
             output(
@@ -481,7 +481,7 @@ fn run(args: Vec<String>) -> Result<()> {
         let start = Instant::now();
         let span = profile::span("areadinf");
         let area = if sca_nc.is_some() && options.contains_key("-sca") {
-            let both = area_dinf_dual(grid, angles, nodata, spacing, weights);
+            let both = try_area_dinf_dual(grid, angles, nodata, spacing, weights)?;
             drop(span);
             timings.stage("AreaDinf", start);
             output(
@@ -495,14 +495,14 @@ fn run(args: Vec<String>) -> Result<()> {
             timings.add("AreaDinf masking", start.elapsed());
             area
         } else {
-            let area = area_dinf(
+            let area = try_area_dinf(
                 grid,
                 angles,
                 nodata,
                 spacing,
                 weights,
                 check_contamination && sca_nc.is_none(),
-            );
+            )?;
             drop(span);
             timings.stage("AreaDinf", start);
             output(

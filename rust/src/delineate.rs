@@ -43,8 +43,8 @@ use taudem_fast::tiling::{
     ExecutionMode, ExecutionOptions, TileElement, decode_tile, encode_tile, parse_bytes,
 };
 use taudem_fast::{
-    ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, area_d8_dual, area_dinf_dual, d8_steep,
-    dinf_flow, pit_remove,
+    ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, d8_steep, dinf_flow, pit_remove,
+    try_area_d8_dual, try_area_dinf_dual,
 };
 use terrio::RasterDataset;
 
@@ -909,7 +909,7 @@ fn in_memory(
             ],
         );
         let stage = context.stages.begin("aread8");
-        let dual = area_d8_dual(grid, direction);
+        let dual = try_area_d8_dual(grid, direction)?;
         let checked_nodata = bits(cells, |i| {
             dual.unchecked[i] == SCALAR_NODATA || dual.contaminated(i)
         });
@@ -1077,7 +1077,7 @@ fn dinf_products(
     );
     context.stages.end(stage);
     let stage = context.stages.begin("areadinf");
-    let area = area_dinf_dual(grid, &flow.angle, ANGLE_NODATA, &context.spacing, None);
+    let area = try_area_dinf_dual(grid, &flow.angle, ANGLE_NODATA, &context.spacing, None)?;
     let edge = bits(grid.cells(), |i| {
         filled[i] != FEL_NODATA && area.checked_missing(i)
     });

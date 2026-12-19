@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use rayon::prelude::*;
 
+use crate::cycle::{self, FlowCycle};
 use crate::{DIRECTION_NODATA, Grid, OPPOSITE, SCALAR_NODATA, profile};
 
 /// The low bits of a cell's state count upstream neighbors not yet summed.
@@ -23,8 +24,22 @@ const _: () = assert!(align_of::<f32>() == align_of::<AtomicU32>());
 /// Each cell's area is one plus the areas of its upstream neighbors, added in
 /// fixed neighbor order once all of them are final, so the result does not
 /// depend on which thread visits which cell.
+///
+/// As in C++ AreaD8, cells on a cycle of directions silently stay nodata;
+/// [`try_area_d8`] refuses them.
 pub fn area_d8(grid: Grid, direction: &[u8], check_contamination: bool) -> Vec<f32> {
     accumulate::<false>(grid, direction, check_contamination).0
+}
+
+/// [`area_d8`], or an error when the directions contain a cycle.
+pub fn try_area_d8(
+    grid: Grid,
+    direction: &[u8],
+    check_contamination: bool,
+) -> Result<Vec<f32>, FlowCycle> {
+    let (area, state) = accumulate::<false>(grid, direction, check_contamination);
+    check_cycles(grid, direction, &state)?;
+    Ok(area)
 }
 
 /// Both AreaD8 products share the same values and the traversal's edge flags.
@@ -59,6 +74,40 @@ impl DualArea {
 pub fn area_d8_dual(grid: Grid, direction: &[u8]) -> DualArea {
     let (unchecked, state) = accumulate::<true>(grid, direction, true);
     DualArea { unchecked, state }
+}
+
+/// [`area_d8_dual`], or an error when the directions contain a cycle.
+pub fn try_area_d8_dual(grid: Grid, direction: &[u8]) -> Result<DualArea, FlowCycle> {
+    let dual = area_d8_dual(grid, direction);
+    check_cycles(grid, direction, &dual.state)?;
+    Ok(dual)
+}
+
+/// Looks for cycles among the cells the traversal left unvisited, if any.
+/// A code 0 northwest of a cell also leaves it and everything downstream
+/// unvisited (see [`accumulate`]); that is TauDEM's result, not a cycle.
+fn check_cycles(grid: Grid, direction: &[u8], state: &[u8]) -> Result<(), FlowCycle> {
+    let visited = state
+        .par_chunks(BLOCK)
+        .all(|block| block.iter().fold(INACTIVE, |all, s| all & s) != 0);
+    if visited {
+        return Ok(());
+    }
+    let found = cycle::find(
+        grid.cells,
+        |i| state[i] & INACTIVE == 0,
+        |i| match direction[i] {
+            0 => None,
+            k => grid.neighbor(i, i % grid.width, k.into()),
+        },
+    );
+    match found {
+        Some((cells, first)) => Err(FlowCycle::D8 {
+            cells,
+            first: (first % grid.width, first / grid.width),
+        }),
+        None => Ok(()),
+    }
 }
 
 fn accumulate<const DUAL: bool>(

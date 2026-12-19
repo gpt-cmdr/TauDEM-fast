@@ -248,6 +248,18 @@ impl<T: RasterElement + Default> AsyncTileWriter<T> {
     }
 }
 
+impl<T> AsyncTileWriter<T> {
+    /// Gives up on the file and waits until it is closed, so that the caller
+    /// can delete it. Every sink must have been dropped.
+    pub fn abandon(mut self) {
+        let thread = self.thread.take();
+        drop(self);
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl<T> Drop for AsyncTileWriter<T> {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {

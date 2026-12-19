@@ -8,11 +8,13 @@ pub mod area_tiled;
 mod areadinf;
 pub mod areadinf_tiled;
 pub mod cog;
+mod cycle;
 mod d8;
 pub mod d8_tiled;
 mod dinf;
 pub mod dinf_tiled;
 pub mod distdown;
+mod flat_level;
 mod flood;
 pub mod pipeline_tiled;
 pub mod pitremove_tiled;
@@ -23,8 +25,9 @@ pub mod streamnet_tiled;
 pub mod threshold;
 pub mod tiling;
 
-pub use area::{DualArea, area_d8, area_d8_dual};
-pub use areadinf::{DualDinfArea, area_dinf, area_dinf_dual};
+pub use area::{DualArea, area_d8, area_d8_dual, try_area_d8, try_area_d8_dual};
+pub use areadinf::{DualDinfArea, area_dinf, area_dinf_dual, try_area_dinf, try_area_dinf_dual};
+pub use cycle::FlowCycle;
 pub use d8::{D8Result, SteepFlow, Surface, d8_flow, d8_steep};
 pub use dinf::{ANGLE_NODATA, DinfResult, dinf_flow};
 pub use flood::{MAX_TILE, pit_remove, pit_remove_with_tiles};
@@ -160,7 +163,9 @@ pub fn pipeline(
     } else {
         (steep.resolve_flats(Surface::Owned(elevations)), None)
     };
-    let area = area_d8(grid, &direction, options.check_contamination);
+    // D8FlowDir never routes in circles; stop rather than lose area if it did.
+    let area = try_area_d8(grid, &direction, options.check_contamination)
+        .unwrap_or_else(|cycle| panic!("{cycle}"));
     PipelineResult {
         filled,
         direction: options.retain.direction.then_some(direction),
