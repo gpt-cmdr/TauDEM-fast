@@ -16,6 +16,10 @@
 //! queue and is kept as the reference; both use the same per-cell kernel and
 //! give bit-identical results.
 //!
+//! Cells on a cycle of flow angles, and cells that drain into one before
+//! reaching the stream, are never visited. C++ leaves them nodata and exits
+//! 0; [`try_dinf_dist_down`] refuses them with [`FlowCycle::DinfDistDown`].
+//!
 //! Floating point follows the C++ exactly: distances and sums are `f32`;
 //! each weighted addition `distr + p * term` is evaluated in `f64` (`p` is a
 //! double) and stored back to `f32`; `term` itself is `f32` arithmetic.
@@ -26,7 +30,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use rayon::prelude::*;
 
 use crate::areadinf::Fractions;
-use crate::{DX, DY, Grid, OPPOSITE};
+use crate::{DX, DY, FlowCycle, Grid, OPPOSITE};
 
 /// TauDEM's `MISSINGFLOAT` (`-FLT_MAX`), the nodata value of the output.
 pub const DISTANCE_NODATA: f32 = f32::MIN;
@@ -323,6 +327,23 @@ impl<'i, 'a> Kernel<'i, 'a> {
         });
     }
 
+    /// The cells a traversal left unvisited, given their final pending
+    /// counts: those still waiting for a receiver. Every cell that waits for
+    /// nothing (on the stream, or whose receivers are all off the grid or
+    /// nodata) starts the traversal, and a cell is released once all of its
+    /// receivers are done, so only a cycle, or a path into one that meets no
+    /// stream cell first, leaves a cell waiting.
+    fn unvisited(&self, pending: impl Fn(usize) -> u8 + Sync) -> Option<FlowCycle> {
+        let waiting = |i: &usize| !matches!(pending(*i), 0 | DONE | INACTIVE);
+        let cells = self.grid.cells();
+        let first = (0..cells).into_par_iter().find_first(waiting)?;
+        let count = (first..cells).into_par_iter().filter(waiting).count();
+        Some(FlowCycle::DinfDistDown {
+            cells: count as u64,
+            first: (first % self.width, first / self.width),
+        })
+    }
+
     /// TauDEM's Pythagoras post-pass: `sqrt(h^2 + v^2)`, nodata where the
     /// vertical result is nodata.
     fn finish(&self, mut horizontal: Vec<f32>, vertical: &[f32]) -> Vec<f32> {
@@ -352,7 +373,21 @@ impl<'i, 'a> Kernel<'i, 'a> {
 /// to it, and a released cell (whose last receiver has just finished) goes on
 /// the same task's stack. Large stacks are split and shared with idle
 /// threads.
+///
+/// As in C++ DinfDistDown, cells on a flow cycle or draining into one
+/// silently stay nodata; [`try_dinf_dist_down`] refuses them.
 pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
+    parallel(input).0
+}
+
+/// [`dinf_dist_down`], or an error when the angles contain a flow cycle.
+pub fn try_dinf_dist_down(input: &DistDownInput<'_>) -> Result<Vec<f32>, FlowCycle> {
+    let (result, unvisited) = parallel(input);
+    unvisited.map_or(Ok(result), Err)
+}
+
+/// The parallel traversal, and the cells it could not visit.
+fn parallel(input: &DistDownInput<'_>) -> (Vec<f32>, Option<FlowCycle>) {
     let kernel = Kernel::new(input);
     let cells = kernel.grid.cells();
     let outgoing = kernel.outgoing();
@@ -391,8 +426,9 @@ pub fn dinf_dist_down(input: &DistDownInput<'_>) -> Vec<f32> {
             .map(|a| f32::from_bits(a.into_inner()))
             .collect()
     };
+    let unvisited = kernel.unvisited(|i| pending[i].load(Ordering::Relaxed));
     let vertical = to_f32(vertical);
-    kernel.finish(to_f32(horizontal), &vertical)
+    (kernel.finish(to_f32(horizontal), &vertical), unvisited)
 }
 
 /// Cells handed to the pool per task, and half the stack size at which a
@@ -466,6 +502,17 @@ impl Traversal<'_, '_, '_> {
 /// The single-queue reference driver: the same kernel as [`dinf_dist_down`],
 /// one cell at a time.
 pub fn dinf_dist_down_sequential(input: &DistDownInput<'_>) -> Vec<f32> {
+    sequential(input).0
+}
+
+/// [`dinf_dist_down_sequential`], or an error when the angles contain a flow
+/// cycle, as in [`try_dinf_dist_down`].
+pub fn try_dinf_dist_down_sequential(input: &DistDownInput<'_>) -> Result<Vec<f32>, FlowCycle> {
+    let (result, unvisited) = sequential(input);
+    unvisited.map_or(Ok(result), Err)
+}
+
+fn sequential(input: &DistDownInput<'_>) -> (Vec<f32>, Option<FlowCycle>) {
     let kernel = Kernel::new(input);
     let cells = kernel.grid.cells();
     let outgoing = kernel.outgoing();
@@ -499,7 +546,8 @@ pub fn dinf_dist_down_sequential(input: &DistDownInput<'_>) -> Vec<f32> {
         });
         pending[i] = DONE;
     }
-    kernel.finish(horizontal, &vertical)
+    let unvisited = kernel.unvisited(|i| pending[i]);
+    (kernel.finish(horizontal, &vertical), unvisited)
 }
 
 /// One step of TauDEM's statistic over the receivers, in its precision.
