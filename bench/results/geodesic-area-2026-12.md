@@ -36,7 +36,7 @@ and 10 degrees, EPSG:32615 with 10 x 10 m and with 10 x 14 m cells.
 | Comparison | Result |
 |---|---|
 | Files of `bcd9834` and this change: all seven tools; `areadinf` in memory and tiled, with and without `-nc`, and with `-wg` | Byte-identical |
-| `areadinf` against C++ on the same angles: checked, `-nc`, `-nc -wg`; in memory and tiled | Bit-exact, 12 of 12 |
+| `areadinf` against C++ on the same angles: checked, `-nc`, `-nc -wg`; in memory and tiled | Bit-exact in all 12 cases (4 DEMs x 3 option sets), each in both modes |
 | `streamnet` against C++: `ord`, `w`, `tree.dat`, `coord.dat` | Identical |
 | `streamnet --geodesic-area` against the default | Only areas differ; nothing differs on EPSG:32615 |
 

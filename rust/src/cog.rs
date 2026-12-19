@@ -195,6 +195,41 @@ fn linear_unit_metres_as_written(wkt: &str) -> Option<f64> {
     })
 }
 
+/// Whether a geographic CRS in WKT 1 or WKT 2, inside a compound or bound CRS
+/// too, gives its coordinates in degrees. Reads the units of the CRS and its
+/// axes, not those of the prime meridian, which may differ.
+pub(crate) fn angular_unit_is_degree(wkt: &str) -> bool {
+    fn find(node: &wkt::Node) -> Option<&wkt::Node> {
+        const GEOGRAPHIC: [&str; 5] = [
+            "GEOGCS",
+            "GEOGCRS",
+            "GEOGRAPHICCRS",
+            "GEODCRS",
+            "GEODETICCRS",
+        ];
+        const AROUND: [&str; 4] = ["COMPD_CS", "COMPOUNDCRS", "BOUNDCRS", "SOURCECRS"];
+        if GEOGRAPHIC.iter().any(|k| node.is(k)) {
+            return Some(node);
+        }
+        let around = AROUND.iter().any(|k| node.is(k));
+        around.then(|| node.children().find_map(find)).flatten()
+    }
+    let Some(root) = wkt::parse(wkt) else {
+        return false;
+    };
+    let Some(crs) = find(&root) else {
+        return false;
+    };
+    let mut units = std::iter::once(crs)
+        .chain(crs.children().filter(|c| c.is("AXIS")))
+        .flat_map(|node| node.children())
+        .filter(|c| c.is("UNIT") || c.is("ANGLEUNIT"))
+        .map(|unit| unit.number(1))
+        .peekable();
+    units.peek().is_some()
+        && units.all(|u| u.is_some_and(|u| (u - 1.0f64.to_radians()).abs() < 1.0e-9))
+}
+
 fn find_projected(node: &wkt::Node) -> Option<&wkt::Node> {
     if node.is("PROJCS") || node.is("PROJCRS") {
         return Some(node);

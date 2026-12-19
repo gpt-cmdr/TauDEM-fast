@@ -34,6 +34,8 @@ struct Frame {
     north: f64,
     dx: f64,
     dy: f64,
+    /// Rotation terms of the geotransform.
+    skew: f64,
 }
 
 /// An EPSG:4326 grid of 100 rows over `span` degrees centred on 45 N.
@@ -47,6 +49,7 @@ fn geographic(span: f64) -> Frame {
         north: 45.0 + span / 2.0,
         dx: size,
         dy: size,
+        skew: 0.0,
     }
 }
 
@@ -63,7 +66,9 @@ impl Frame {
             ..Default::default()
         });
         let mut header = RasterDataset::new(raster, true);
-        header.set_geo_transform([self.west, self.dx, 0.0, self.north, 0.0, -self.dy]);
+        header.set_geo_transform([
+            self.west, self.dx, self.skew, self.north, self.skew, -self.dy,
+        ]);
         let mut writer = GeoTiffWriter::create(
             path.to_str().unwrap(),
             &header,
@@ -86,7 +91,7 @@ impl Frame {
     /// The ellipsoidal area of a cell of `row`, from the closed form for a
     /// zone between two parallels.
     fn true_area(&self, row: usize) -> f64 {
-        let (a, b) = (6_378_137.0f64, 6_356_752.314f64);
+        let (a, b) = (6_378_137.0f64, 6_356_752.314_245_179f64);
         let e = (1.0 - (b / a).powi(2)).sqrt();
         let q = |latitude: f64| {
             let s = latitude.to_radians().sin();
@@ -98,7 +103,7 @@ impl Frame {
 
     /// The true east-west size of a cell at the centre of `row`.
     fn true_width(&self, row: usize) -> f64 {
-        let (a, b) = (6_378_137.0f64, 6_356_752.314f64);
+        let (a, b) = (6_378_137.0f64, 6_356_752.314_245_179f64);
         let latitude = (self.north - (row as f64 + 0.5) * self.dy).to_radians();
         let e2 = 1.0 - (b / a).powi(2);
         let radius = a / (1.0 - e2 * latitude.sin().powi(2)).sqrt();
@@ -464,7 +469,7 @@ fn unusable_requests_are_refused() {
                     epsg: None,
                     ..frame
                 },
-                "needs a raster with a geographic or projected CRS",
+                "a geographic or projected CRS is required",
             ),
             (
                 Frame {
@@ -473,11 +478,59 @@ fn unusable_requests_are_refused() {
                 },
                 "past a pole",
             ),
+            (
+                // Cell centres are inside 90 degrees, the top edge is not.
+                Frame {
+                    north: 90.004,
+                    ..frame
+                },
+                "past a pole",
+            ),
+            (
+                Frame {
+                    skew: 0.001,
+                    ..frame
+                },
+                "north-up grid",
+            ),
+            (
+                // NTF (Paris): grads, with the prime meridian in degrees.
+                Frame {
+                    epsg: Some(4807),
+                    ..frame
+                },
+                "not in degrees",
+            ),
         ] {
             let other = directory("geodesic-refusals-crs");
             frame.angles(&other, &vec![SOUTH; frame.cells()]);
             refused(&other, &format!("{dinf} {mode}"), reason);
             assert!(!other.join("sca.tif").exists());
+        }
+    }
+}
+
+/// One cell area for all rows is as wrong in `pipeline` as in `streamnet`.
+#[test]
+fn pipeline_warns_about_one_cell_area() {
+    let dir = directory("geodesic-cell-area-sqft");
+    let projected = Frame {
+        epsg: Some(32615),
+        west: 500_000.0,
+        north: 4_000_000.0,
+        dx: 10.0,
+        dy: 10.0,
+        ..geographic(1.0)
+    };
+    for (frame, warns) in [(geographic(1.0), true), (projected, false)] {
+        let dem: Vec<f32> = (0..frame.cells()).map(|i| 5000.0 - i as f32).collect();
+        frame.write(dir.join("dem.tif"), DataType::F32, -9999.0, &dem);
+        for mode in MODES {
+            let args = format!("pipeline -z dem.tif --cog-dir cog --cell-area-sqft 1000 {mode}");
+            let message = ok(&dir, &args);
+            assert_eq!(message.contains("--cell-area-sqft"), warns, "{message}");
+            assert_eq!(message.lines().count(), usize::from(warns), "{message}");
+            assert!(!warns || message.contains("warning: geographic CRS"));
         }
     }
 }

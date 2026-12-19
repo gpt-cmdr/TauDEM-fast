@@ -153,13 +153,16 @@ the datum, summed in Float64:
   runs give the same samples.
 - `streamnet` sums the areas along `-p`, in square metres. `-ad8` must
   be the plain cell count of the same `-p`; an area computed with weights or
-  outlets is an error. Counts above 2^24 are only checked to be above it. An
+  outlets is an error. Float32 counts above 2^24 are
+  rounded, so there it must only be between 2^24 and twice the count. An
   `-ad8` nodata cell on a stream keeps its negative value. Expect 12 more bytes
   of memory per cell.
 
 The other outputs do not change. On a projected CRS the option changes nothing.
-It needs a north-up grid, and refuses a raster without a CRS, a geographic CRS
-not in degrees, and `areadinf -wg`, whose weights replace the cell size.
+It needs a north-up grid with no cell edge past a pole. It refuses a raster
+without a CRS, a geographic CRS not in degrees, any other CRS that is not
+projected (geocentric, rotated pole, vertical, engineering), and
+`areadinf -wg`, whose weights replace the cell size.
 
 ## Distance down to the stream and HAND
 

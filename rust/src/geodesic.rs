@@ -5,20 +5,52 @@
 //! its StreamNet gives every cell the area of the grid's middle row. Both are
 //! exact for square projected cells only. See `docs/upstream-behavior.md`.
 
+use terrio::crs::SpatialRef;
+
+use crate::cog::{angular_unit_is_degree, linear_unit_metres};
 use crate::streamnet::geographic_length;
 use crate::{Grid, dinf::PI};
 
+/// Whether cell sizes come from [`row_cells`]: true for a geographic CRS in
+/// degrees, false for a projected CRS. Any other CRS is an error.
+pub fn in_degrees(crs: &SpatialRef) -> Result<bool, String> {
+    let wkt = crs.to_wkt().or_else(|| crs.wkt.clone()).unwrap_or_default();
+    let refused = crs.is_unknown() || crs.is_geocentric() || crs.is_rotated_pole();
+    if !refused && crs.is_geographic() {
+        if angular_unit_is_degree(&wkt) {
+            return Ok(true);
+        }
+        return Err("the geographic CRS is not in degrees".into());
+    }
+    let projected = linear_unit_metres(&wkt).is_some() || crs.projection_params().is_some();
+    if !refused && projected {
+        return Ok(false);
+    }
+    Err("a geographic or projected CRS is required".into())
+}
+
 /// Cell width and height in metres of each row, at the latitude of the row's
-/// centre. The grid is in degrees and must be north-up.
+/// centre. The grid is in degrees, north-up and between the poles.
 ///
 /// The product is the cell's area on the WGS84 ellipsoid. The error of taking
 /// it at the centre is below 2e-5 for cells of 1 degree and falls with the
 /// square of the cell size. TauDEM's own row sizes are those of one row
 /// further south.
 pub fn row_cells(transform: [f64; 6], height: usize) -> Result<Vec<(f64, f64)>, String> {
+    /// Degrees a grid's edge may pass a pole by rounding of its transform.
+    const ROUNDING: f64 = 1.0e-9;
     let [_, dx, skew_x, top, skew_y, dy] = transform;
-    if skew_x != 0.0 || skew_y != 0.0 || dx.is_nan() || dx <= 0.0 || dy.is_nan() || dy >= 0.0 {
+    if transform.iter().any(|v| !v.is_finite()) {
+        return Err("the geotransform is not finite".into());
+    }
+    if skew_x != 0.0 || skew_y != 0.0 || dx <= 0.0 || dy >= 0.0 {
         return Err("true cell areas need a north-up grid without rotation".into());
+    }
+    let bottom = top + height as f64 * dy;
+    if top > 90.0 + ROUNDING || bottom < -90.0 - ROUNDING {
+        return Err(format!(
+            "the grid covers latitudes {bottom} to {top}, past a pole"
+        ));
     }
     (0..height)
         .map(|row| {
@@ -94,7 +126,7 @@ mod tests {
 
     /// Area of one cell from the closed form for a zone of the ellipsoid.
     fn zone(dlon: f64, south: f64, north: f64) -> f64 {
-        let (a, b) = (6_378_137.0f64, 6_356_752.314f64);
+        let (a, b) = (6_378_137.0f64, 6_356_752.314_245_179f64);
         let e = (1.0 - (b / a).powi(2)).sqrt();
         let q = |latitude: f64| {
             let s = latitude.to_radians().sin();
@@ -118,16 +150,80 @@ mod tests {
     }
 
     #[test]
+    fn cells_at_the_poles_are_accurate() {
+        for (top, size) in [(90.0, 0.01), (-89.9, 0.01)] {
+            let cells = row_cells([0.0, size, 0.0, top, 0.0, -size], 10).unwrap();
+            for (row, (dx, dy)) in cells.into_iter().enumerate() {
+                let north = top - row as f64 * size;
+                let error = dx * dy / zone(size, north - size, north) - 1.0;
+                assert!(error.abs() < 1.0e-6, "{north}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_degrees_and_projections_are_accepted() {
+        let epsg = |code| SpatialRef::from_epsg(code).unwrap();
+        for code in [4326, 4269, 4979] {
+            assert_eq!(in_degrees(&epsg(code)), Ok(true), "{code}");
+        }
+        for code in [32615, 2277, 3857, 5070] {
+            assert_eq!(in_degrees(&epsg(code)), Ok(false), "{code}");
+        }
+        // NTF (Paris) in grads, and WGS 84 geocentric.
+        for code in [4807, 4978] {
+            assert!(in_degrees(&epsg(code)).is_err(), "{code}");
+        }
+        let geographic = |meridian: &str, unit: &str| {
+            let sphere = r#"DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]]"#;
+            let wkt = format!(
+                r#"GEOGCS["test",{sphere},PRIMEM["Greenwich",0{meridian}],UNIT["angle",{unit}]]"#
+            );
+            in_degrees(&SpatialRef::from_wkt(&wkt))
+        };
+        let degree = r#",UNIT["degree",0.0174532925199433]"#;
+        assert_eq!(geographic("", "0.0174532925199433"), Ok(true));
+        assert_eq!(geographic("", "1.74532925199433e-02"), Ok(true));
+        assert!(geographic(degree, "0.015707963267949").is_err());
+        for wkt in [
+            r#"VERT_CS["height",VERT_DATUM["mean sea level",2005],UNIT["metre",1]]"#,
+            r#"VERTCRS["h",VDATUM["msl"],CS[vertical,1],AXIS["up",up],LENGTHUNIT["metre",1]]"#,
+            r#"LOCAL_CS["site",LOCAL_DATUM["site",0],UNIT["metre",1]]"#,
+            r#"ENGCRS["site",EDATUM["site"],CS[Cartesian,2],AXIS["x",east],AXIS["y",north],LENGTHUNIT["metre",1]]"#,
+            r#"SOMETHING["else"]"#,
+            "not WKT",
+        ] {
+            assert!(in_degrees(&SpatialRef::from_wkt(wkt)).is_err(), "{wkt}");
+        }
+        let rotated =
+            "+proj=ob_tran +o_proj=longlat +o_lat_p=39.25 +lon_0=18 +to_meter=0.0174532925199433";
+        let rotated = SpatialRef::from_proj4(rotated).unwrap();
+        assert!(rotated.is_rotated_pole());
+        assert!(in_degrees(&rotated).is_err());
+        assert!(in_degrees(&SpatialRef::default()).is_err());
+    }
+
+    #[test]
     fn unusable_grids_are_refused() {
         for transform in [
             [0.0, 1.0, 0.1, 45.0, 0.0, -1.0],
             [0.0, 1.0, 0.0, 45.0, 0.0, 1.0],
             [0.0, 1.0, 0.0, 91.0, 0.0, -1.0],
+            // The first row's centre is at 89.9, its top past the pole.
+            [0.0, 1.0, 0.0, 90.4, 0.0, -1.0],
+            [0.0, 1.0, 0.0, -87.4, 0.0, -1.0],
             [0.0, 1.0, 0.0, f64::NAN, 0.0, -1.0],
+            [0.0, f64::INFINITY, 0.0, 45.0, 0.0, -1.0],
+            [0.0, 1.0, 0.0, 45.0, 0.0, f64::NEG_INFINITY],
+            [0.0, 1.0, 0.0, f64::NEG_INFINITY, 0.0, -1.0],
+            [f64::INFINITY, 1.0, 0.0, 45.0, 0.0, -1.0],
+            [0.0, 1.0, f64::NAN, 45.0, 0.0, -1.0],
         ] {
             assert!(row_cells(transform, 3).is_err(), "{transform:?}");
         }
         assert!(row_cells([0.0, 1.0, 0.0, 90.0, 0.0, -1.0], 180).is_ok());
+        let third = 1.0 / 3.0;
+        assert!(row_cells([0.0, third, 0.0, 90.0 + 1.0e-12, 0.0, -third], 540).is_ok());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::{error::Error, path::Path};
 
 use crate::georef::external_geo_transform;
-use taudem_fast::geodesic::row_cells;
+use taudem_fast::geodesic::{in_degrees, row_cells};
 use taudem_fast::pitremove_tiled::SolvedPitRemove;
 use taudem_fast::tiling::{self, AsyncTileWriter, HaloWindow, Rect, TileSpec};
 use taudem_fast::{DIRECTION_NODATA, Grid, INVALID_DIRECTION};
@@ -158,17 +158,12 @@ impl Raster {
             }
             return Ok(None);
         }
-        if crs.is_unknown() || crs.is_geocentric() {
-            return Err("--geodesic-area needs a raster with a geographic or projected CRS".into());
-        }
-        if !crs.is_geographic() {
-            return Ok(None);
-        }
-        if !crs.to_wkt().is_some_and(|wkt| wkt.contains("0.01745329")) {
-            return Err("--geodesic-area needs a geographic CRS in degrees".into());
-        }
-        row_cells(self.geo_transform, self.input.height())
-            .map(Some)
+        in_degrees(&crs)
+            .and_then(|degrees| {
+                degrees
+                    .then(|| row_cells(self.geo_transform, self.input.height()))
+                    .transpose()
+            })
             .map_err(|error| format!("--geodesic-area: {error}").into())
     }
 

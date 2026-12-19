@@ -156,6 +156,23 @@ pub fn run(options: &HashMap<&str, &str>, timings: &mut Timings) -> Result<u64> 
     Ok(grid.cells() as u64)
 }
 
+/// An infinite or NaN area is nodata only when that is the raster's nodata.
+fn is_nodata(area: f32, nodata: f32) -> bool {
+    area == nodata || (area - nodata).abs() < 1.0e-5 || (area.is_nan() && nodata.is_nan())
+}
+
+/// Whether an AreaD8 sample can be the Float32 sum of `count` cells. Sums are
+/// exact up to 2^24. Beyond, small inflows can round to nothing or to twice
+/// their size, but the sum stays between 2^24 and twice the count.
+fn is_count(area: f32, count: u32) -> bool {
+    const EXACT: u32 = 1 << 24;
+    if count <= EXACT {
+        area == count as f32
+    } else {
+        area.is_finite() && area >= EXACT as f32 && area <= 2.0 * count as f32
+    }
+}
+
 /// Replaces the AreaD8 cell counts of `samples` by the true areas in square
 /// metres upstream along `direction`. A nodata count keeps the value C++
 /// StreamNet gives it, nodata times `cell_area`.
@@ -167,15 +184,13 @@ fn true_areas(
     cell_area: f64,
     samples: &mut [StreamSample],
 ) -> Result<()> {
-    /// Float32 counts are exact up to here.
-    const EXACT: u32 = 1 << 24;
     let (count, area) = upstream_d8(grid, direction, cells);
     for sample in samples {
         let cell = sample.cell as usize;
         let (given, count) = (sample.area, count[cell]);
-        sample.area = if given == nodata {
+        sample.area = if is_nodata(given, nodata) {
             (f64::from(given) * cell_area) as f32
-        } else if given == count as f32 || (count > EXACT && given >= EXACT as f32) {
+        } else if is_count(given, count) {
             area[cell] as f32
         } else {
             return Err(format!(
@@ -209,4 +224,32 @@ fn sample_raster(
         }
         start = end;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_samples_are_nodata_counts_or_refused() {
+        assert!(is_nodata(-1.0, -1.0) && is_nodata(-1.000_001, -1.0));
+        assert!(is_nodata(f32::NAN, f32::NAN));
+        for area in [1.0, f32::NAN, f32::INFINITY] {
+            assert!(!is_nodata(area, -1.0), "{area}");
+        }
+        assert!(is_count(5.0, 5) && !is_count(5.5, 5) && !is_count(f32::NAN, 5));
+        let limit = (1u32 << 24) as f32;
+        assert!(is_count(limit, 1 << 24) && !is_count(limit - 1.0, 1 << 24));
+        for (area, count, expected) in [
+            (limit, 20_000_000, true),
+            (2.0e7, 20_000_000, true),
+            (4.0e7, 20_000_000, true),
+            (limit - 1.0, 20_000_000, false),
+            (4.1e7, 20_000_000, false),
+            (f32::INFINITY, 20_000_000, false),
+            (f32::NAN, 20_000_000, false),
+        ] {
+            assert_eq!(is_count(area, count), expected, "{area}");
+        }
+    }
 }
