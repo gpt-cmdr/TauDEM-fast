@@ -10,7 +10,7 @@ use taudem_fast::distdown::{
     DISTANCE_NODATA, DistDownInput, Distance, Statistic, bytes_per_cell, try_dinf_dist_down,
 };
 use taudem_fast::distdown_tiled::{DistDownOptions, DistDownTiles, border_bytes};
-use taudem_fast::pipeline_tiled::plan;
+use taudem_fast::pipeline_tiled::{self, plan};
 use taudem_fast::profile;
 use taudem_fast::tiling::{self, ExecutionMode, ExecutionOptions, TileCache, TileId, workers};
 
@@ -163,10 +163,18 @@ pub fn run(args: &[String]) -> Result<()> {
     let weighted = paths.contains_key("-wg") && distance != Distance::Vertical;
     let estimate = IN_MEMORY_BASELINE + cells * bytes_per_cell(distance, weighted);
     let budget = execution.memory_budget();
-    let over = estimate > budget || cells > u64::from(u32::MAX);
+    let too_many = cells > u64::from(u32::MAX);
+    let over = estimate > budget;
     let tiled = match execution.mode {
         ExecutionMode::Tiled => true,
         ExecutionMode::InMemory => {
+            if too_many {
+                return Err(format!(
+                    "dinfdistdown has {cells} cells, above the in-memory limit of {} (2^32 - 1) cells; use --mode tiled",
+                    u32::MAX
+                )
+                .into());
+            }
             if over {
                 return Err(format!(
                     "dinfdistdown needs an estimated {:.0} MiB in memory, above the {:.0} MiB budget; raise --max-memory or use --mode tiled",
@@ -178,13 +186,22 @@ pub fn run(args: &[String]) -> Result<()> {
             false
         }
         ExecutionMode::Auto => {
+            let limit = if too_many {
+                format!("; {cells} cells exceed the in-memory limit of 2^32 - 1")
+            } else {
+                String::new()
+            };
             println!(
-                "Mode: {} (in-memory estimate {:.0} MiB, budget {:.0} MiB)",
-                if over { "tiled" } else { "in-memory" },
+                "Mode: {} (in-memory estimate {:.0} MiB, budget {:.0} MiB{limit})",
+                if over || too_many {
+                    "tiled"
+                } else {
+                    "in-memory"
+                },
                 estimate as f64 / (1u64 << 20) as f64,
                 budget as f64 / (1u64 << 20) as f64
             );
-            over
+            over || too_many
         }
     };
     let method = Method {
@@ -338,6 +355,9 @@ fn run_tiled(
         ang.check_grid_spacing(wg, "DinfDistDown weights")?;
     }
     let threads = workers::threads();
+    // The fused pipeline's plan sizes the tiles, workers and cache. Its
+    // worker estimate covers the tiled distance's buffers (checked below at
+    // compile time); the perimeter tables are reserved on top of it.
     let area = AreaOptions::new(check_contamination);
     let layout = |execution: &ExecutionOptions| {
         plan(
@@ -438,6 +458,12 @@ fn run_tiled(
     cache.stats().record_profile();
     Ok(())
 }
+
+// The plan reused by `run_tiled` budgets at least the tiled driver's worker
+// buffers per halo cell.
+const _: () = assert!(
+    taudem_fast::distdown_tiled::WORKER_BYTES_PER_CELL <= pipeline_tiled::WORKER_BYTES_PER_CELL
+);
 
 /// The process baseline of an in-memory run, as in the other commands.
 const IN_MEMORY_BASELINE: u64 = 48 << 20;

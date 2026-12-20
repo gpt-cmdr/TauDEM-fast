@@ -277,6 +277,9 @@ struct Totals {
     active: u64,
 }
 
+/// Stack of each spawned worker thread, as in `tiling::workers`.
+const STACK_BYTES: usize = 8 << 20;
+
 const IDLE: u8 = 0;
 const QUEUED: u8 = 1;
 const RUNNING: u8 = 2;
@@ -367,8 +370,16 @@ fn worklist(
         }
     };
     std::thread::scope(|scope| {
+        // As in `tiling::workers`: a thread that cannot be spawned leaves
+        // its share to the threads that run.
         for _ in 1..threads.max(1).min(tiles) {
-            scope.spawn(work);
+            let spawned = std::thread::Builder::new()
+                .name("taudem-tile".into())
+                .stack_size(STACK_BYTES)
+                .spawn_scoped(scope, work);
+            if spawned.is_err() {
+                break;
+            }
         }
         work();
     });

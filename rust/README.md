@@ -197,7 +197,7 @@ so tiled output is bit-identical to in-memory output for every `-m`
 combination, with and without `-nc` and `-wg`, at every tile size and thread
 count; a cycle gives the same error (cell count and first cell). On a
 100-million-cell synthetic DEM, `-m ave v` held a peak working set of 327 MiB
-under `--max-memory 512M` and 639 MiB under `1G`, against 2.19 GiB in memory
+under `--max-memory 512M` and 639 MiB under `1G`, against 2,189 MiB in memory
 (`bench/results/dinfdistdown-tiled-2026-12.md`). It matches C++ TauDEM 5.5.0 bit for
 bit for every `-m` combination, with and without `-nc` and `-wg`, against C++
 runs at 1 and 4 MPI ranks (`bench/results/dinfdistdown-hand-2026-12.md`), and

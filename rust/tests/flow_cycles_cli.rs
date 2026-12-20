@@ -255,3 +255,18 @@ fn dinfdistdown_in_memory_mode_refuses_an_oversized_raster() {
     assert!(message.contains("--mode tiled"), "{message}");
     assert!(!dir.join("out.tif").exists());
 }
+
+#[test]
+fn dinfdistdown_tiled_refuses_a_budget_too_small_for_its_plan() {
+    let dir = directory("distdown_tiny_budget");
+    write(&dir.join("ang.tif"), DataType::F32, -9999.0, &angles(false));
+    write(&dir.join("src.tif"), DataType::F32, -1.0, &streams());
+    let out = run(
+        &dir,
+        "dinfdistdown -ang ang.tif -src src.tif -dd out.tif --mode tiled --max-memory 1M",
+    );
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "accepted a 1 MiB budget");
+    assert!(message.contains("--max-memory is too small"), "{message}");
+    assert!(!dir.join("out.tif").exists());
+}

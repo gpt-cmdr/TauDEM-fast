@@ -438,3 +438,48 @@ fn a_cycle_across_four_tiles_is_reported_as_in_memory() {
     t.streams[at(6, 6)] = 1.0;
     check(&t, None);
 }
+
+/// A 1 x 1 raster: every method, check and weighting, for a stream cell, a
+/// cell draining off the grid, and NaN and nodata angles.
+#[test]
+fn a_single_cell_matches_in_memory() {
+    for (angle, stream) in [
+        (0.0f32, 1.0f32),
+        (0.0, 0.0),
+        (f32::NAN, 1.0),
+        (f32::NAN, 0.0),
+        (ANGLE_NODATA, 1.0),
+        ((0.3 * PI) as f32, 0.0),
+    ] {
+        let t = Terrain {
+            name: "single cell",
+            grid: Grid::new(1, 1).unwrap(),
+            angles: vec![angle],
+            angle_nodata: ANGLE_NODATA,
+            z: vec![5.0],
+            streams: vec![stream],
+            weights: vec![2.0],
+            spacing: vec![(10.0, 10.0)],
+        };
+        for distance in DISTANCES {
+            for statistic in STATISTICS {
+                for check in [true, false] {
+                    for weighted in [false, true] {
+                        let input = input(&t, distance, statistic, check, weighted);
+                        let reference = try_dinf_dist_down(&input).expect("no cycle");
+                        for threads in [1, 2] {
+                            let got = try_dinf_dist_down_tiled(&input, 1, 1, threads, ram())
+                                .unwrap()
+                                .expect("no cycle");
+                            assert_eq!(
+                                differing(&reference, &got),
+                                0,
+                                "angle {angle} stream {stream} {distance:?} {statistic:?} {check} {weighted}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

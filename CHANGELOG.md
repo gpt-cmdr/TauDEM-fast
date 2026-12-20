@@ -11,7 +11,7 @@
   thread count, and angles that contain a cycle give the same error before any
   output is written. `--tile-size` and `--scratch-dir` are accepted. In-memory
   output is unchanged. On a 100-million-cell synthetic DEM, `-m ave v` peaked
-  at 327 MiB under `--max-memory 512M` against 2.19 GiB in memory, in 2.0 times
+  at 327 MiB under `--max-memory 512M` against 2,189 MiB in memory, in 2.0 times
   the in-memory time at 8 threads
   (`bench/results/dinfdistdown-tiled-2026-12.md`).
 - Warn on stderr when `areadinf`, `pipeline --dinf` or `streamnet` runs on a
