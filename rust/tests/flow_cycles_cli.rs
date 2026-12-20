@@ -173,42 +173,85 @@ fn dinfdistdown_refuses_a_cycle() {
         .map(|i| 100.0 - (i % WIDTH) as f32)
         .collect();
     write(&dir.join("fel.tif"), DataType::F32, -9999.0, &fel);
-    for method in ["ave h", "max h", "min h", "ave v", "max p", "min s"] {
-        for nc in ["", " -nc"] {
-            let options = format!(" -m {method} -fel fel.tif{nc}");
-            let good = run(
-                &dir,
-                &format!("dinfdistdown -ang good.tif -src src.tif -dd good_out.tif{options}"),
-            );
-            let message = String::from_utf8_lossy(&good.stderr);
-            assert!(good.status.success(), "{options}: {message}");
-            let distance = read(&dir.join("good_out.tif"));
-            let nodata = taudem_fast::distdown::DISTANCE_NODATA;
-            for (i, &d) in distance.iter().enumerate() {
-                let reaches_stream = i / WIDTH < 15 && i != 0;
-                if nc.is_empty() {
-                    assert_eq!(d != nodata, reaches_stream, "{options}: cell {i} = {d}");
-                } else if reaches_stream {
-                    assert_ne!(d, nodata, "{options}: cell {i}");
+    write(
+        &dir.join("wg.tif"),
+        DataType::F32,
+        -9999.0,
+        &vec![2.0f32; WIDTH * HEIGHT],
+    );
+    let modes = [
+        "",
+        " --mode tiled --tile-size 17",
+        // The in-memory estimate (over 48 MiB) exceeds the budget.
+        " --mode auto --max-memory 40M --tile-size 16",
+    ];
+    for method in [
+        "ave h", "max h", "min h", "ave v", "max p", "min s", "ave s",
+    ] {
+        for extra in ["", " -nc", " -wg wg.tif", " -nc -wg wg.tif"] {
+            let mut in_memory: Option<Vec<u32>> = None;
+            for mode in modes {
+                let options = format!(" -m {method} -fel fel.tif{extra}{mode}");
+                let good = run(
+                    &dir,
+                    &format!("dinfdistdown -ang good.tif -src src.tif -dd good_out.tif{options}"),
+                );
+                let message = String::from_utf8_lossy(&good.stderr);
+                assert!(good.status.success(), "{options}: {message}");
+                if mode.contains("auto") {
+                    let said = String::from_utf8_lossy(&good.stdout);
+                    assert!(said.contains("Mode: tiled"), "{options}: {said}");
                 }
-            }
+                let distance = read(&dir.join("good_out.tif"));
+                let bits: Vec<u32> = distance.iter().map(|d| d.to_bits()).collect();
+                match &in_memory {
+                    None => in_memory = Some(bits),
+                    Some(expected) => {
+                        assert!(bits == *expected, "{options} differs from in memory")
+                    }
+                }
+                let nodata = taudem_fast::distdown::DISTANCE_NODATA;
+                for (i, &d) in distance.iter().enumerate() {
+                    let reaches_stream = i / WIDTH < 15 && i != 0;
+                    if !extra.contains("-nc") {
+                        assert_eq!(d != nodata, reaches_stream, "{options}: cell {i} = {d}");
+                    } else if reaches_stream {
+                        assert_ne!(d, nodata, "{options}: cell {i}");
+                    }
+                }
 
-            let bad = run(
-                &dir,
-                &format!("dinfdistdown -ang bad.tif -src src.tif -dd bad_out.tif{options}"),
-            );
-            let message = String::from_utf8_lossy(&bad.stderr);
-            assert!(
-                !bad.status.success(),
-                "dinfdistdown{options} accepted a cycle"
-            );
-            for text in ["contain a cycle", UPSTREAM_OF_CYCLES, FIRST_UPSTREAM] {
-                assert!(message.contains(text), "dinfdistdown{options}: {message}");
+                let bad = run(
+                    &dir,
+                    &format!("dinfdistdown -ang bad.tif -src src.tif -dd bad_out.tif{options}"),
+                );
+                let message = String::from_utf8_lossy(&bad.stderr);
+                assert!(
+                    !bad.status.success(),
+                    "dinfdistdown{options} accepted a cycle"
+                );
+                for text in ["contain a cycle", UPSTREAM_OF_CYCLES, FIRST_UPSTREAM] {
+                    assert!(message.contains(text), "dinfdistdown{options}: {message}");
+                }
+                assert!(
+                    !dir.join("bad_out.tif").exists(),
+                    "dinfdistdown{options} left an output"
+                );
             }
-            assert!(
-                !dir.join("bad_out.tif").exists(),
-                "dinfdistdown{options} left an output"
-            );
         }
     }
+}
+
+#[test]
+fn dinfdistdown_in_memory_mode_refuses_an_oversized_raster() {
+    let dir = directory("distdown_budget");
+    write(&dir.join("ang.tif"), DataType::F32, -9999.0, &angles(false));
+    write(&dir.join("src.tif"), DataType::F32, -1.0, &streams());
+    let out = run(
+        &dir,
+        "dinfdistdown -ang ang.tif -src src.tif -dd out.tif --mode in-memory --max-memory 40M",
+    );
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(message.contains("--mode tiled"), "{message}");
+    assert!(!dir.join("out.tif").exists());
 }

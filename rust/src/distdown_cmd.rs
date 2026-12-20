@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `taudem-fast dinfdistdown`: TauDEM's DinfDistDown, in memory.
+//! `taudem-fast dinfdistdown`: TauDEM's DinfDistDown, in memory or tiled.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
+use taudem_fast::area_tiled::AreaOptions;
 use taudem_fast::distdown::{
     DISTANCE_NODATA, DistDownInput, Distance, Statistic, bytes_per_cell, try_dinf_dist_down,
 };
+use taudem_fast::distdown_tiled::{DistDownOptions, DistDownTiles, border_bytes};
+use taudem_fast::pipeline_tiled::plan;
 use taudem_fast::profile;
-use taudem_fast::tiling::{ExecutionMode, ExecutionOptions};
+use taudem_fast::tiling::{self, ExecutionMode, ExecutionOptions, TileCache, TileId, workers};
 
-use crate::io::{Product, Raster, Result, write};
+use crate::io::{Product, Raster, Result, band_bytes, tile_writer, write};
 
 pub const HELP: &str = "\
 taudem-fast dinfdistdown -ang ANGLES -src STREAMS -dd DISTANCE [-fel FILLED]
                          [-m ave|max|min h|v|p|s] [-wg WEIGHTS] [-nc]
-                         [--mode auto|in-memory] [--max-memory BYTES]
+                         [--mode auto|in-memory|tiled] [--max-memory BYTES]
+                         [--tile-size CELLS] [--scratch-dir DIR]
                          [--profile-json PATH]
 
 dinfdistdown measures the distance from each cell down to the stream along
@@ -27,12 +31,14 @@ vertical, p Pythagoras, s surface), in either order; the default is ave h.
 p and s. -wg weights the horizontal step (ignored for v, as in TauDEM). A
 cell is on the stream where the STREAMS sample is >= 1. -nc keeps cells whose
 flow path leaves the grid or meets nodata. The output nodata is
--3.4028235e38. It runs in memory only and refuses a raster whose estimated
-working set exceeds the memory budget (--max-memory, default as for the other
-commands). Flow angles that contain a cycle are refused before any output is
-written; C++ TauDEM leaves the cells on or draining into it nodata. --mode
-tiled, --tile-size, --scratch-dir and -slp (accepted but unused by C++
-TauDEM) are refused.";
+-3.4028235e38. --mode auto (the default) runs in memory when the estimated
+working set fits the memory budget (--max-memory, default as for the other
+commands) and tiled otherwise; --mode tiled keeps tiles in a bounded cache
+that spills to --scratch-dir. Both give bit-identical results. --mode
+in-memory refuses a raster whose estimate exceeds the budget. Flow angles
+that contain a cycle are refused before any output is written; C++ TauDEM
+leaves the cells on or draining into it nodata. -slp (accepted but unused by
+C++ TauDEM) is refused.";
 
 const PATH_FLAGS: [&str; 5] = ["-ang", "-fel", "-src", "-dd", "-wg"];
 
@@ -44,6 +50,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut profile_path: Option<String> = None;
     let mut mode: Option<String> = None;
     let mut max_memory: Option<String> = None;
+    let mut tile_size: Option<String> = None;
+    let mut scratch_dir: Option<String> = None;
     let mut it = args.iter();
     let once = |set: bool, flag: &str| -> Result<()> {
         if set {
@@ -105,11 +113,19 @@ pub fn run(args: &[String]) -> Result<()> {
                 once(max_memory.is_some(), flag)?;
                 max_memory = Some(it.next().ok_or("--max-memory needs a value")?.clone());
             }
+            "--tile-size" => {
+                once(tile_size.is_some(), flag)?;
+                tile_size = Some(it.next().ok_or("--tile-size needs a value")?.clone());
+            }
+            "--scratch-dir" => {
+                once(scratch_dir.is_some(), flag)?;
+                scratch_dir = Some(it.next().ok_or("--scratch-dir needs a path")?.clone());
+            }
             "-h" | "--help" => {
                 println!("{HELP}");
                 return Ok(());
             }
-            "--tile-size" | "--scratch-dir" | "-slp" => {
+            "-slp" => {
                 return Err(format!("dinfdistdown does not support {flag}").into());
             }
             other => return Err(format!("dinfdistdown: unknown argument {other}\n\n{HELP}").into()),
@@ -127,13 +143,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let execution = ExecutionOptions::from_flags(|flag| match flag {
         "--mode" => mode.as_deref(),
         "--max-memory" => max_memory.as_deref(),
+        "--tile-size" => tile_size.as_deref(),
+        "--scratch-dir" => scratch_dir.as_deref(),
         _ => None,
     })?;
-    if execution.mode == ExecutionMode::Tiled {
-        return Err(
-            "dinfdistdown supports only in-memory execution (--mode auto or in-memory)".into(),
-        );
-    }
     if let Some(profile) = &profile_path {
         for (flag, path) in &paths {
             if same_file(profile, path) {
@@ -145,68 +158,96 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let reading = profile::span("read");
     let mut ang = Raster::open(&paths["-ang"])?;
-    let grid = ang.grid()?;
+    let (width, height) = ang.dimensions();
+    let cells = width as u64 * height as u64;
     let weighted = paths.contains_key("-wg") && distance != Distance::Vertical;
-    let estimate = IN_MEMORY_BASELINE + grid.cells() as u64 * bytes_per_cell(distance, weighted);
+    let estimate = IN_MEMORY_BASELINE + cells * bytes_per_cell(distance, weighted);
     let budget = execution.memory_budget();
-    if estimate > budget {
-        return Err(format!(
-            "dinfdistdown needs an estimated {:.0} MiB in memory, above the {:.0} MiB budget; raise --max-memory or split the raster",
-            estimate as f64 / (1u64 << 20) as f64,
-            budget as f64 / (1u64 << 20) as f64,
-        )
-        .into());
-    }
-    let angles = ang.elevations()?;
-    let spacing = ang.spacing()?;
-    let mut src = Raster::open(&paths["-src"])?;
-    ang.check_grid_spacing(&src, "DinfDistDown streams")?;
-    let streams = src.elevations()?;
-    let fel = match paths
-        .get("-fel")
-        .filter(|_| distance != Distance::Horizontal)
-    {
-        Some(path) => {
-            let mut fel = Raster::open(path)?;
-            ang.check_grid_spacing(&fel, "DinfDistDown elevations")?;
-            let nodata = fel.nodata();
-            Some((fel.elevations()?, nodata))
+    let over = estimate > budget || cells > u64::from(u32::MAX);
+    let tiled = match execution.mode {
+        ExecutionMode::Tiled => true,
+        ExecutionMode::InMemory => {
+            if over {
+                return Err(format!(
+                    "dinfdistdown needs an estimated {:.0} MiB in memory, above the {:.0} MiB budget; raise --max-memory or use --mode tiled",
+                    estimate as f64 / (1u64 << 20) as f64,
+                    budget as f64 / (1u64 << 20) as f64,
+                )
+                .into());
+            }
+            false
         }
-        None => None,
-    };
-    let weights = match paths.get("-wg").filter(|_| distance != Distance::Vertical) {
-        Some(path) => {
-            let mut w = Raster::open(path)?;
-            ang.check_grid_spacing(&w, "DinfDistDown weights")?;
-            let nodata = w.nodata();
-            Some((w.elevations()?, nodata))
+        ExecutionMode::Auto => {
+            println!(
+                "Mode: {} (in-memory estimate {:.0} MiB, budget {:.0} MiB)",
+                if over { "tiled" } else { "in-memory" },
+                estimate as f64 / (1u64 << 20) as f64,
+                budget as f64 / (1u64 << 20) as f64
+            );
+            over
         }
-        None => None,
     };
-    drop(reading);
-
-    let compute = profile::span("dinfdistdown");
-    let result = try_dinf_dist_down(&DistDownInput {
-        grid,
-        angles: &angles,
-        angle_nodata: ang.nodata(),
-        elevations: fel.as_ref().map(|(z, nd)| (z.as_slice(), *nd)),
-        streams: &streams,
-        weights: weights.as_ref().map(|(w, nd)| (w.as_slice(), *nd)),
-        spacing: &spacing,
+    let method = Method {
         distance,
         statistic,
         check_contamination,
-    })?;
-    drop(compute);
+    };
+    if tiled {
+        drop(reading);
+        run_tiled(&paths, ang, method, &execution)?;
+    } else {
+        let grid = ang.grid()?;
+        let angles = ang.elevations()?;
+        let spacing = ang.spacing()?;
+        let mut src = Raster::open(&paths["-src"])?;
+        ang.check_grid_spacing(&src, "DinfDistDown streams")?;
+        let streams = src.elevations()?;
+        let fel = match paths
+            .get("-fel")
+            .filter(|_| distance != Distance::Horizontal)
+        {
+            Some(path) => {
+                let mut fel = Raster::open(path)?;
+                ang.check_grid_spacing(&fel, "DinfDistDown elevations")?;
+                let nodata = fel.nodata();
+                Some((fel.elevations()?, nodata))
+            }
+            None => None,
+        };
+        let weights = match paths.get("-wg").filter(|_| distance != Distance::Vertical) {
+            Some(path) => {
+                let mut w = Raster::open(path)?;
+                ang.check_grid_spacing(&w, "DinfDistDown weights")?;
+                let nodata = w.nodata();
+                Some((w.elevations()?, nodata))
+            }
+            None => None,
+        };
+        drop(reading);
 
-    let writing = profile::span("write");
-    write(
-        &paths["-dd"],
-        &ang.header,
-        Product::Float(&result, DISTANCE_NODATA),
-    )?;
-    drop(writing);
+        let compute = profile::span("dinfdistdown");
+        let result = try_dinf_dist_down(&DistDownInput {
+            grid,
+            angles: &angles,
+            angle_nodata: ang.nodata(),
+            elevations: fel.as_ref().map(|(z, nd)| (z.as_slice(), *nd)),
+            streams: &streams,
+            weights: weights.as_ref().map(|(w, nd)| (w.as_slice(), *nd)),
+            spacing: &spacing,
+            distance,
+            statistic,
+            check_contamination,
+        })?;
+        drop(compute);
+
+        let writing = profile::span("write");
+        write(
+            &paths["-dd"],
+            &ang.header,
+            Product::Float(&result, DISTANCE_NODATA),
+        )?;
+        drop(writing);
+    }
 
     if let Some(path) = profile_path {
         let json = profile::report().to_json(
@@ -214,14 +255,187 @@ pub fn run(args: &[String]) -> Result<()> {
                 ("tool", profile::quote("taudem-fast")),
                 ("version", profile::quote(env!("CARGO_PKG_VERSION"))),
                 ("command", profile::quote("dinfdistdown")),
-                ("threads", rayon::current_num_threads().to_string()),
-                ("cells", grid.cells().to_string()),
+                (
+                    "mode",
+                    profile::quote(if tiled { "tiled" } else { "in-memory" }),
+                ),
+                (
+                    "threads",
+                    if tiled {
+                        workers::threads()
+                    } else {
+                        rayon::current_num_threads()
+                    }
+                    .to_string(),
+                ),
+                ("cells", cells.to_string()),
                 ("total_s", format!("{:.6}", total.elapsed().as_secs_f64())),
             ],
-            grid.cells(),
+            cells as usize,
         );
         std::fs::write(&path, json).map_err(|e| format!("writing {path}: {e}"))?;
     }
+    Ok(())
+}
+
+struct Method {
+    distance: Distance,
+    statistic: Statistic,
+    check_contamination: bool,
+}
+
+/// Reads one input raster tile by tile into the run's layers.
+fn load(
+    raster: &mut Raster,
+    spec: tiling::TileSpec,
+    threads: usize,
+    put: impl Fn(TileId, Vec<f32>) -> tiling::Result<()> + Sync,
+) -> Result<()> {
+    let reader = raster.tile_reader()?;
+    workers::run::<()>(threads, spec.tile_count(), |_, index| {
+        let id = spec.id_at(index);
+        let window = spec.halo(id, 0);
+        let mut values = vec![0.0; window.core.cells()];
+        reader.halo(&window, &mut values)?;
+        put(id, values)?;
+        Ok(0)
+    })?;
+    Ok(())
+}
+
+/// The tiled run: inputs, states and results live in a tile cache bounded
+/// by the memory budget, spilling to the scratch directory.
+fn run_tiled(
+    paths: &HashMap<&str, String>,
+    mut ang: Raster,
+    method: Method,
+    execution: &ExecutionOptions,
+) -> Result<()> {
+    let reading = profile::span("read");
+    let Method {
+        distance,
+        statistic,
+        check_contamination,
+    } = method;
+    let (width, height) = ang.dimensions();
+    let spacing = ang.spacing()?;
+    let mut src = Raster::open(&paths["-src"])?;
+    ang.check_grid_spacing(&src, "DinfDistDown streams")?;
+    let mut fel = paths
+        .get("-fel")
+        .filter(|_| distance != Distance::Horizontal)
+        .map(|path| Raster::open(path))
+        .transpose()?;
+    if let Some(fel) = &fel {
+        ang.check_grid_spacing(fel, "DinfDistDown elevations")?;
+    }
+    let mut wg = paths
+        .get("-wg")
+        .filter(|_| distance != Distance::Vertical)
+        .map(|path| Raster::open(path))
+        .transpose()?;
+    if let Some(wg) = &wg {
+        ang.check_grid_spacing(wg, "DinfDistDown weights")?;
+    }
+    let threads = workers::threads();
+    let area = AreaOptions::new(check_contamination);
+    let layout = |execution: &ExecutionOptions| {
+        plan(
+            width,
+            height,
+            execution,
+            ang.block_size(),
+            threads,
+            &area,
+            1,
+        )
+    };
+    let reserve = |spec: tiling::TileSpec| {
+        let (w, h) = spec.tile_size();
+        let read = [Some(&ang), Some(&src), fel.as_ref(), wg.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|raster| band_bytes(raster, w, h))
+            .max()
+            .unwrap_or(0);
+        border_bytes(spec) + read
+    };
+    let budget = execution.memory_budget();
+    let reduced =
+        ExecutionOptions {
+            max_memory: Some(budget.checked_sub(reserve(layout(execution)?.spec)).ok_or(
+                "--max-memory is too small for the distance perimeters and reader buffers",
+            )?),
+            ..execution.clone()
+        };
+    let plan = layout(&reduced)?;
+    let spec = plan.spec;
+    let committed = plan.writer_bytes
+        + plan.reserve_bytes
+        + plan.perimeter_bytes
+        + plan.workers as u64 * plan.worker_bytes
+        + reserve(spec);
+    let cache_bytes = plan.cache_bytes.min(
+        budget
+            .checked_sub(committed)
+            .ok_or("--max-memory is too small for the distance tile plan")?,
+    );
+    profile::count("dinfdistdown.tiled.tile_size", spec.tile_size().0 as u64);
+    profile::count("dinfdistdown.tiled.workers", plan.workers as u64);
+    profile::count("dinfdistdown.tiled.cache_bytes", cache_bytes);
+    let cache = TileCache::new(execution.cache_config(cache_bytes));
+    let tiles = DistDownTiles::new(
+        spec,
+        &cache,
+        DistDownOptions {
+            distance,
+            statistic,
+            check_contamination,
+            angle_nodata: ang.nodata(),
+            elevation_nodata: fel.as_ref().map(Raster::nodata),
+            weight_nodata: wg.as_ref().map(Raster::nodata),
+        },
+    )?;
+    load(&mut ang, spec, plan.workers, |id, values| {
+        tiles.put_angles(id, values)
+    })?;
+    load(&mut src, spec, plan.workers, |id, values| {
+        tiles.put_streams(id, &values)
+    })?;
+    if let Some(fel) = &mut fel {
+        load(fel, spec, plan.workers, |id, values| {
+            tiles.put_elevations(id, values)
+        })?;
+    }
+    if let Some(wg) = &mut wg {
+        load(wg, spec, plan.workers, |id, values| {
+            tiles.put_weights(id, values)
+        })?;
+    }
+    drop((src, fel, wg));
+    drop(reading);
+
+    let compute = profile::span("dinfdistdown");
+    // A cycle is refused here, before the output is created.
+    let result = tiles.solve(plan.workers, &spacing)??;
+    drop(compute);
+
+    let writing = profile::span("write");
+    let out = tile_writer::<f32>(
+        &paths["-dd"],
+        &ang.header,
+        &spec,
+        f64::from(DISTANCE_NODATA),
+        2 * plan.workers,
+    )?;
+    workers::run::<()>(plan.workers, spec.tile_count(), |_, index| {
+        let id = spec.id_at(index);
+        out.submit_region(spec.rect(id), &result.take(id)?)?;
+        Ok(0)
+    })?;
+    out.finish()?.record_profile("dinfdistdown");
+    drop(writing);
+    cache.stats().record_profile();
     Ok(())
 }
 

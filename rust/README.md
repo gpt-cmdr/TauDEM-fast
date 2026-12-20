@@ -179,12 +179,26 @@ nodata. Output nodata is TauDEM's `MISSINGFLOAT` (-3.4028235e38). A path that
 leaves the grid or ends without meeting the stream gives nodata; angles that
 contain a cycle are an error (see [Cyclic flow directions](#cyclic-flow-directions)).
 
-The command runs in memory only. It runs on `RAYON_NUM_THREADS` threads
-without global steps: a cell is computed as soon as the last cell it drains to
-is done, and busy threads hand work to idle ones. The result does not depend
-on the thread count. It accepts `--mode auto|in-memory` and `--max-memory`, and
-refuses a raster whose estimated working set (26 to 42 bytes per cell, by
-method, plus 48 MiB) exceeds the budget. It matches C++ TauDEM 5.5.0 bit for
+In memory the command runs on `RAYON_NUM_THREADS` threads without global
+steps: a cell is computed as soon as the last cell it drains to is done, and
+busy threads hand work to idle ones. The result does not depend on the thread
+count. The in-memory working set is 26 to 42 bytes per cell, by method, plus
+48 MiB. `--mode auto` (the default) runs in memory when that estimate fits the
+budget (`--max-memory`) and the raster has at most 2^32 - 1 cells, and tiled
+otherwise; `--mode in-memory` refuses a raster over the budget.
+
+`--mode tiled` keeps the inputs, the per-cell states and the results as tiles
+in a cache bounded by the budget, which spills to `--scratch-dir`; only the
+tile perimeters stay outside it. Each tile settles the cells it can, publishes
+its perimeter results, and is visited again when a neighboring tile publishes
+a result one of its waiting perimeter cells needs. Every cell is computed by
+the same per-cell code from the same final values of the cells it drains to,
+so tiled output is bit-identical to in-memory output for every `-m`
+combination, with and without `-nc` and `-wg`, at every tile size and thread
+count; a cycle gives the same error (cell count and first cell). On a
+100-million-cell synthetic DEM, `-m ave v` held a peak working set of 327 MiB
+under `--max-memory 512M` and 639 MiB under `1G`, against 2.19 GiB in memory
+(`bench/results/dinfdistdown-tiled-2026-12.md`). It matches C++ TauDEM 5.5.0 bit for
 bit for every `-m` combination, with and without `-nc` and `-wg`, against C++
 runs at 1 and 4 MPI ranks (`bench/results/dinfdistdown-hand-2026-12.md`), and
 at every thread count tested, 1 to 32
@@ -424,8 +438,9 @@ on a cycle or draining into one, including a cell that splits its flow between
 the stream and a cycle. A stream cell ends every path: a cycle through a
 stream cell is not a cycle. A path that leaves the grid, meets nodata or a cell
 with no flow angle, or never meets the stream is not a cycle either; it gives
-nodata, as in C++. In the library, `distdown::try_dinf_dist_down` and
-`try_dinf_dist_down_sequential` return `FlowCycle::DinfDistDown`;
+nodata, as in C++. In the library, `distdown::try_dinf_dist_down`,
+`try_dinf_dist_down_sequential` and `distdown_tiled::try_dinf_dist_down_tiled`
+return `FlowCycle::DinfDistDown`;
 `dinf_dist_down` keeps C++'s silent nodata.
 
 ## Algorithm sources

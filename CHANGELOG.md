@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `dinfdistdown` now runs tiled: `--mode tiled`, and `--mode auto` (the
+  default) when the in-memory estimate exceeds `--max-memory` or the raster has
+  more than 2^32 - 1 cells. Earlier versions refused such rasters. Inputs,
+  states and results are tiles in a cache bounded by the budget that spills
+  to `--scratch-dir`. Output is bit-identical to the in-memory run for all 12
+  `-m` combinations, with and without `-nc` and `-wg`, at every tile size and
+  thread count, and angles that contain a cycle give the same error before any
+  output is written. `--tile-size` and `--scratch-dir` are accepted. In-memory
+  output is unchanged. On a 100-million-cell synthetic DEM, `-m ave v` peaked
+  at 327 MiB under `--max-memory 512M` against 2.19 GiB in memory, in 2.0 times
+  the in-memory time at 8 threads
+  (`bench/results/dinfdistdown-tiled-2026-12.md`).
 - Warn on stderr when `areadinf`, `pipeline --dinf` or `streamnet` runs on a
   geographic CRS, where C++ TauDEM's areas are wrong: 0.709 times the true
   specific catchment area for flow to the south at 45 degrees N, and up to 10%

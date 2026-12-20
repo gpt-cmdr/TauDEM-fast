@@ -57,14 +57,14 @@ taudem-fast pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
                          [-sca AREA] [-4] [-depmask MASK] [-nc | --sca-nc UNCHECKED]
                          [--geodesic-area] (in-memory only)
 Every subcommand above also accepts --profile-json PATH, --mode auto|in-memory|tiled,
---max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
-dinfdistdown (below) accepts only --profile-json, --mode auto|in-memory and
---max-memory.
+--max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR,
+and so does dinfdistdown (below).
 
 Raster inputs and outputs are GeoTIFFs. Pipeline computes area even without
 output paths. -nc disables edge-contamination checks. --ad8-nc writes
 unchecked area alongside the default checked -ad8 using one accumulation.
-dinfflowdir and areadinf also run tiled; pipeline --dinf runs in memory.
+dinfflowdir, areadinf and dinfdistdown also run tiled; pipeline --dinf runs in
+memory.
 --sca-nc writes unchecked specific catchment area. Supply -sca as well
 to write the checked area from the same accumulation.
 Pipeline thresholds its primary area (checked unless -nc). Cutoff defaults
