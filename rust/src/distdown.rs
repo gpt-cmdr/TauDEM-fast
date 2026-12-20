@@ -101,6 +101,7 @@ struct Kernel<'i, 'a> {
     width: usize,
     rows: Vec<Fractions>,
     lengths: Vec<[f32; 9]>,
+    method: Method,
 }
 
 impl<'i, 'a> Kernel<'i, 'a> {
@@ -122,23 +123,14 @@ impl<'i, 'a> Kernel<'i, 'a> {
             );
         }
         let rows: Vec<Fractions> = input.spacing.iter().copied().map(Fractions::new).collect();
-        // dist[j][k] in TauDEM: sqrt(dxc^2*d1^2 + dyc^2*d2^2) in double, stored as float.
-        let lengths: Vec<[f32; 9]> = input
-            .spacing
-            .iter()
-            .map(|&(dx, dy)| {
-                std::array::from_fn(|k| {
-                    let (x, y) = (DX[k] as f64, DY[k] as f64);
-                    (dx * dx * x * x + dy * dy * y * y).sqrt() as f32
-                })
-            })
-            .collect();
+        let lengths = step_lengths(input.spacing);
         Self {
             input,
             grid,
             width: grid.width(),
             rows,
             lengths,
+            method: Method::new(input),
         }
     }
 
@@ -154,12 +146,6 @@ impl<'i, 'a> Kernel<'i, 'a> {
         } else {
             cell / self.width
         }
-    }
-
-    #[inline]
-    fn elevation(&self, cell: usize) -> Option<f32> {
-        let (z, nodata) = self.input.elevations.expect("elevations");
-        (!missing_exact(z[cell], nodata)).then_some(z[cell])
     }
 
     /// Receivers (directions with a proportion > 0) of every cell with a
@@ -224,95 +210,28 @@ impl<'i, 'a> Kernel<'i, 'a> {
         vertical: impl Fn(usize) -> f32,
     ) -> (f32, f32) {
         let input = self.input;
-        let pythagoras = input.distance == Distance::Pythagoras;
-        if self.on_stream(i) {
-            return (0.0, if pythagoras { 0.0 } else { DISTANCE_NODATA });
-        }
-        if input.distance != Distance::Horizontal && self.elevation(i).is_none() {
-            // Result stays nodata when the cell's own elevation is unknown.
-            return (DISTANCE_NODATA, DISTANCE_NODATA);
-        }
         let row = self.row_of(i);
-        let fractions = &self.rows[row];
-        let dist = &self.lengths[row];
-        let angle = input.angles[i];
-        let here = (input.distance != Distance::Horizontal).then(|| self.elevation(i).unwrap());
-        let mut contaminated = false;
-        let mut sum_p = 0.0f32;
-        let mut result = 0.0f32;
-        let mut result_v = 0.0f32;
-        let mut first = true;
-        for (k, &length) in dist.iter().enumerate().skip(1) {
-            let p = fractions.proportion(angle, k);
-            // NaN angles give NaN proportions, which TauDEM's `p > 0` rejects.
-            if p.is_nan() || p <= 0.0 {
-                continue;
-            }
-            let Some(j) = self.grid.neighbor(i, i % self.width, k) else {
-                contaminated = true;
-                continue;
-            };
-            let downstream = horizontal(j);
-            if downstream == DISTANCE_NODATA {
-                contaminated = true;
-                continue;
-            }
-            let below = match input.distance {
-                Distance::Horizontal => None,
-                _ => match self.elevation(j) {
-                    Some(z) => Some(z),
-                    None => {
-                        contaminated = true;
-                        continue;
-                    }
-                },
-            };
-            sum_p = (f64::from(sum_p) + p) as f32;
-            let mut weight = 1.0f32;
-            if let Some((w, nodata)) = input.weights
-                && input.distance != Distance::Vertical
-            {
-                if missing_exact(w[j], nodata) {
-                    contaminated = true;
-                } else {
-                    weight = w[j];
-                }
-            }
-            let step = match input.distance {
-                Distance::Horizontal | Distance::Pythagoras => length * weight,
-                Distance::Vertical => here.unwrap() - below.unwrap(),
-                Distance::Surface => {
-                    let dz = here.unwrap() - below.unwrap();
-                    let dh = length * weight;
-                    (dz * dz + dh * dh).sqrt()
-                }
-            };
-            let term = step + downstream;
-            // TauDEM's horizontal maximum starts from zero; every other
-            // maximum and every minimum starts from the first receiver.
-            let start_at_zero =
-                input.distance == Distance::Horizontal && input.statistic == Statistic::Maximum;
-            result = combine(input.statistic, result, term, p, first && !start_at_zero);
-            if pythagoras {
-                let term_v = (here.unwrap() - below.unwrap()) + vertical(j);
-                result_v = combine(input.statistic, result_v, term_v, p, first);
-            }
-            first = false;
-        }
-        if (contaminated && input.check_contamination) || sum_p <= 0.0 {
-            return (DISTANCE_NODATA, DISTANCE_NODATA);
-        }
-        let finish = |value: f32| match input.statistic {
-            Statistic::Average => value / sum_p,
-            _ => value,
-        };
-        (
-            finish(result),
-            if pythagoras {
-                finish(result_v)
-            } else {
-                DISTANCE_NODATA
+        let (z, z_nodata) = input.elevations.unwrap_or((&[], 0.0));
+        let (w, w_nodata) = input.weights.unwrap_or((&[], 0.0));
+        evaluate_cell(
+            &self.method,
+            self.on_stream(i),
+            input.angles[i],
+            &self.rows[row],
+            &self.lengths[row],
+            Neighbors {
+                receiver: |k| self.grid.neighbor(i, i % self.width, k),
+                horizontal,
+                vertical,
+                elevation: |j| z[j],
+                weight: |j| w[j],
             },
+            if input.elevations.is_some() {
+                z[i]
+            } else {
+                0.0
+            },
+            (z_nodata, w_nodata),
         )
     }
 
@@ -351,13 +270,7 @@ impl<'i, 'a> Kernel<'i, 'a> {
             horizontal
                 .par_iter_mut()
                 .zip(vertical.par_iter())
-                .for_each(|(h, &v)| {
-                    if v == DISTANCE_NODATA {
-                        *h = DISTANCE_NODATA;
-                    } else if *h != DISTANCE_NODATA {
-                        *h = (*h * *h + v * v).sqrt();
-                    }
-                });
+                .for_each(|(h, &v)| *h = pythagoras(*h, v));
         }
         horizontal
     }
@@ -550,6 +463,186 @@ fn sequential(input: &DistDownInput<'_>) -> (Vec<f32>, Option<FlowCycle>) {
     (kernel.finish(horizontal, &vertical), unvisited)
 }
 
+/// dist[j][k] in TauDEM for each spacing row: sqrt(dxc^2*d1^2 + dyc^2*d2^2)
+/// in double, stored as float.
+pub(crate) fn step_lengths(spacing: &[(f64, f64)]) -> Vec<[f32; 9]> {
+    spacing
+        .iter()
+        .map(|&(dx, dy)| {
+            std::array::from_fn(|k| {
+                let (x, y) = (DX[k] as f64, DY[k] as f64);
+                (dx * dx * x * x + dy * dy * y * y).sqrt() as f32
+            })
+        })
+        .collect()
+}
+
+/// TauDEM's Pythagoras post-pass for one cell: `sqrt(h^2 + v^2)`, nodata
+/// where the vertical result is nodata.
+#[inline]
+pub(crate) fn pythagoras(h: f32, v: f32) -> f32 {
+    if v == DISTANCE_NODATA {
+        DISTANCE_NODATA
+    } else if h != DISTANCE_NODATA {
+        (h * h + v * v).sqrt()
+    } else {
+        h
+    }
+}
+
+/// What is measured and how, for [`evaluate_cell`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Method {
+    pub(crate) distance: Distance,
+    pub(crate) statistic: Statistic,
+    pub(crate) check_contamination: bool,
+    /// Whether elevations are given (required except for `Horizontal`).
+    pub(crate) elevations: bool,
+    /// Whether weights are given (ignored for `Vertical`).
+    pub(crate) weights: bool,
+}
+
+impl Method {
+    fn new(input: &DistDownInput<'_>) -> Self {
+        Self {
+            distance: input.distance,
+            statistic: input.statistic,
+            check_contamination: input.check_contamination,
+            elevations: input.elevations.is_some(),
+            weights: input.weights.is_some(),
+        }
+    }
+}
+
+/// How [`evaluate_cell`] reads the cells around the one it evaluates. Cell
+/// indices are those of the caller's buffer.
+pub(crate) struct Neighbors<R, H, V, Z, W> {
+    /// The neighbor in direction `k` (1-8), or `None` off the grid.
+    pub(crate) receiver: R,
+    /// The final horizontal (or only) result of a receiver; nodata when it
+    /// is inactive.
+    pub(crate) horizontal: H,
+    /// The final vertical result of a receiver (Pythagoras only).
+    pub(crate) vertical: V,
+    /// The raw elevation and weight samples of a receiver.
+    pub(crate) elevation: Z,
+    pub(crate) weight: W,
+}
+
+/// The result of one cell, shared by the in-memory and tiled drivers: its
+/// horizontal (or only) result and, for Pythagoras, its vertical result,
+/// from the final results of its receivers. `here` is the cell's own raw
+/// elevation sample; `nodata` the elevation and weight nodata.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_cell<R, H, V, Z, W>(
+    method: &Method,
+    on_stream: bool,
+    angle: f32,
+    fractions: &Fractions,
+    dist: &[f32; 9],
+    neighbors: Neighbors<R, H, V, Z, W>,
+    here: f32,
+    (z_nodata, w_nodata): (f32, f32),
+) -> (f32, f32)
+where
+    R: Fn(usize) -> Option<usize>,
+    H: Fn(usize) -> f32,
+    V: Fn(usize) -> f32,
+    Z: Fn(usize) -> f32,
+    W: Fn(usize) -> f32,
+{
+    let pythagoras = method.distance == Distance::Pythagoras;
+    if on_stream {
+        return (0.0, if pythagoras { 0.0 } else { DISTANCE_NODATA });
+    }
+    let elevation = |value: f32| (!missing_exact(value, z_nodata)).then_some(value);
+    if method.distance != Distance::Horizontal {
+        assert!(method.elevations, "elevations");
+        if elevation(here).is_none() {
+            // Result stays nodata when the cell's own elevation is unknown.
+            return (DISTANCE_NODATA, DISTANCE_NODATA);
+        }
+    }
+    let here = (method.distance != Distance::Horizontal).then(|| elevation(here).unwrap());
+    let mut contaminated = false;
+    let mut sum_p = 0.0f32;
+    let mut result = 0.0f32;
+    let mut result_v = 0.0f32;
+    let mut first = true;
+    for (k, &length) in dist.iter().enumerate().skip(1) {
+        let p = fractions.proportion(angle, k);
+        // NaN angles give NaN proportions, which TauDEM's `p > 0` rejects.
+        if p.is_nan() || p <= 0.0 {
+            continue;
+        }
+        let Some(j) = (neighbors.receiver)(k) else {
+            contaminated = true;
+            continue;
+        };
+        let downstream = (neighbors.horizontal)(j);
+        if downstream == DISTANCE_NODATA {
+            contaminated = true;
+            continue;
+        }
+        let below = match method.distance {
+            Distance::Horizontal => None,
+            _ => match elevation((neighbors.elevation)(j)) {
+                Some(z) => Some(z),
+                None => {
+                    contaminated = true;
+                    continue;
+                }
+            },
+        };
+        sum_p = (f64::from(sum_p) + p) as f32;
+        let mut weight = 1.0f32;
+        if method.weights && method.distance != Distance::Vertical {
+            let w = (neighbors.weight)(j);
+            if missing_exact(w, w_nodata) {
+                contaminated = true;
+            } else {
+                weight = w;
+            }
+        }
+        let step = match method.distance {
+            Distance::Horizontal | Distance::Pythagoras => length * weight,
+            Distance::Vertical => here.unwrap() - below.unwrap(),
+            Distance::Surface => {
+                let dz = here.unwrap() - below.unwrap();
+                let dh = length * weight;
+                (dz * dz + dh * dh).sqrt()
+            }
+        };
+        let term = step + downstream;
+        // TauDEM's horizontal maximum starts from zero; every other
+        // maximum and every minimum starts from the first receiver.
+        let start_at_zero =
+            method.distance == Distance::Horizontal && method.statistic == Statistic::Maximum;
+        result = combine(method.statistic, result, term, p, first && !start_at_zero);
+        if pythagoras {
+            let term_v = (here.unwrap() - below.unwrap()) + (neighbors.vertical)(j);
+            result_v = combine(method.statistic, result_v, term_v, p, first);
+        }
+        first = false;
+    }
+    if (contaminated && method.check_contamination) || sum_p <= 0.0 {
+        return (DISTANCE_NODATA, DISTANCE_NODATA);
+    }
+    let finish = |value: f32| match method.statistic {
+        Statistic::Average => value / sum_p,
+        _ => value,
+    };
+    (
+        finish(result),
+        if pythagoras {
+            finish(result_v)
+        } else {
+            DISTANCE_NODATA
+        },
+    )
+}
+
 /// One step of TauDEM's statistic over the receivers, in its precision.
 #[inline]
 fn combine(statistic: Statistic, current: f32, term: f32, p: f64, first: bool) -> f32 {
@@ -577,7 +670,7 @@ fn combine(statistic: Statistic, current: f32, term: f32, p: f64, first: bool) -
 /// TauDEM's `isNodata`: `|value - nodata| < 1e-5` in float. Unlike the
 /// crate's `missing`, a non-finite sample is data.
 #[inline]
-fn missing_exact(value: f32, nodata: f32) -> bool {
+pub(crate) fn missing_exact(value: f32, nodata: f32) -> bool {
     (value - nodata).abs() < 1.0e-5
 }
 

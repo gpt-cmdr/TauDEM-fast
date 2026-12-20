@@ -22,8 +22,8 @@ equivalence with the [taudem-fast-validation](../taudem-fast-validation/SKILL.md
 ## 1. Decide whether taudem-fast applies
 
 - **Ported:** `pitremove`, `d8flowdir`, `aread8`, `threshold`, `streamnet`,
-  `dinfflowdir`, `areadinf`, `dinfdistdown` (in memory only; `-m ave v` is
-  HAND). **Added:** `pipeline` (fused raster stages),
+  `dinfflowdir`, `areadinf`, `dinfdistdown` (in memory or tiled; `-m ave v`
+  is HAND). **Added:** `pipeline` (fused raster stages),
   `delineate` (DEM to COG rasters, GeoParquet streams/catchments/outlets and
   QA JSON), `polygonize`, `edge-qa`.
 - **Refused (use C++ TauDEM):** `aread8 -o` and `-wg`, `areadinf -o`,
@@ -135,6 +135,8 @@ mpiexec -n 8 StreamNet -fel ... -p ... -ad8 ... -src ... -ord ... -tree ... -coo
   `auto` (default) goes tiled when the in-memory estimate exceeds the budget.
   In memory the pipeline peaks at about 9 to 12 bytes per cell (ELC, 1.14
   billion cells: 12.5 GiB); tiled runs stay within `--max-memory`.
+- `dinfdistdown` in memory needs 26 to 42 bytes per cell (by `-m`) plus
+  48 MiB; over the budget `auto` runs it tiled, with bit-identical output.
 - `delineate --mode tiled` may raise its budget for the stream and catchment
   stages up to `--max-memory-hard` (default twice the cap). Set both equal for
   a fixed budget; a raise is warned on stderr and recorded as

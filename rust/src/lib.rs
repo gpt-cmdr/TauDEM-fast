@@ -14,6 +14,7 @@ pub mod d8_tiled;
 mod dinf;
 pub mod dinf_tiled;
 pub mod distdown;
+pub mod distdown_tiled;
 mod flat_level;
 mod flood;
 pub mod geodesic;
