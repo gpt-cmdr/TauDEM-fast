@@ -11,6 +11,10 @@
 - Add `--geodesic-area` to those commands: areas come from each cell's true size
   on the WGS84 ellipsoid, in memory and tiled. It changes nothing on a projected
   CRS. It is not a TauDEM result. See [TauDEM behavior](docs/upstream-behavior.md).
+- Fix a hang with growing memory in `delineate` and `pipeline --cog-dir` when the
+  CRS's WKT closes a bracket with the other kind, as in `PROJCS["x",)]`. Such
+  WKT now counts as unreadable. Bound CRSs and the `PROJECTEDCRS` keyword are
+  read.
 - Fix routing cycles on flats more than 2^24 (16,777,216) levels deep.
   `d8flowdir`, `dinfflowdir` and the commands that include them kept the levels
   of one flat pass as Float32 elevations for the next, so neighboring levels

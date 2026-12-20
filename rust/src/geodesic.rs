@@ -204,6 +204,30 @@ mod tests {
     }
 
     #[test]
+    fn wkt2_units_come_from_the_axes() {
+        // `unit` is on both axes; the prime meridian is always in degrees.
+        let geographic = |unit: &str| {
+            format!(
+                r#"GEOGCRS["test",DATUM["test",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Paris",2.33722917,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],AXIS["latitude",north,ORDER[1],ANGLEUNIT[{unit}]],AXIS["longitude",east,ORDER[2],ANGLEUNIT[{unit}]]]"#
+            )
+        };
+        let degrees = geographic(r#""degree",0.0174532925199433"#);
+        let grads = geographic(r#""grad",0.015707963267949"#);
+        let height = r#"VERTCRS["NAVD88 height",VDATUM["North American Vertical Datum 1988"],CS[vertical,1],AXIS["up",up],LENGTHUNIT["metre",1]]"#;
+        let utm = r#"PROJCRS["WGS 84 / UTM zone 15N",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]]],CONVERSION["UTM zone 15N",METHOD["Transverse Mercator"],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433]],PARAMETER["Longitude of natural origin",-93,ANGLEUNIT["degree",0.0174532925199433]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1]],PARAMETER["False northing",0,LENGTHUNIT["metre",1]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1]],AXIS["(N)",north,ORDER[2]],LENGTHUNIT["metre",1]]"#;
+        let compound = |crs: &str| format!(r#"COMPOUNDCRS["both",{crs},{height}]"#);
+        let check = |wkt: &str| in_degrees(&SpatialRef::from_wkt(wkt));
+        assert_eq!(check(&degrees), Ok(true));
+        assert_eq!(check(&compound(&degrees)), Ok(true));
+        assert_eq!(check(utm), Ok(false));
+        assert_eq!(check(&compound(utm)), Ok(false));
+        for wkt in [grads.clone(), compound(&grads)] {
+            let error = check(&wkt).unwrap_err();
+            assert!(error.contains("not in degrees"), "{error}");
+        }
+    }
+
+    #[test]
     fn unusable_grids_are_refused() {
         for transform in [
             [0.0, 1.0, 0.1, 45.0, 0.0, -1.0],

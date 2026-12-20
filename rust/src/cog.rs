@@ -199,25 +199,17 @@ fn linear_unit_metres_as_written(wkt: &str) -> Option<f64> {
 /// too, gives its coordinates in degrees. Reads the units of the CRS and its
 /// axes, not those of the prime meridian, which may differ.
 pub(crate) fn angular_unit_is_degree(wkt: &str) -> bool {
-    fn find(node: &wkt::Node) -> Option<&wkt::Node> {
-        const GEOGRAPHIC: [&str; 5] = [
-            "GEOGCS",
-            "GEOGCRS",
-            "GEOGRAPHICCRS",
-            "GEODCRS",
-            "GEODETICCRS",
-        ];
-        const AROUND: [&str; 4] = ["COMPD_CS", "COMPOUNDCRS", "BOUNDCRS", "SOURCECRS"];
-        if GEOGRAPHIC.iter().any(|k| node.is(k)) {
-            return Some(node);
-        }
-        let around = AROUND.iter().any(|k| node.is(k));
-        around.then(|| node.children().find_map(find)).flatten()
-    }
+    const GEOGRAPHIC: [&str; 5] = [
+        "GEOGCS",
+        "GEOGCRS",
+        "GEOGRAPHICCRS",
+        "GEODCRS",
+        "GEODETICCRS",
+    ];
     let Some(root) = wkt::parse(wkt) else {
         return false;
     };
-    let Some(crs) = find(&root) else {
+    let Some(crs) = find_crs(&root, &GEOGRAPHIC) else {
         return false;
     };
     let mut units = std::iter::once(crs)
@@ -230,14 +222,22 @@ pub(crate) fn angular_unit_is_degree(wkt: &str) -> bool {
         && units.all(|u| u.is_some_and(|u| (u - 1.0f64.to_radians()).abs() < 1.0e-9))
 }
 
-fn find_projected(node: &wkt::Node) -> Option<&wkt::Node> {
-    if node.is("PROJCS") || node.is("PROJCRS") {
+/// The first node with one of `keywords`: the root, or a part of a compound
+/// CRS or the source of a bound one.
+fn find_crs<'a>(node: &'a wkt::Node, keywords: &[&str]) -> Option<&'a wkt::Node> {
+    const AROUND: [&str; 4] = ["COMPD_CS", "COMPOUNDCRS", "BOUNDCRS", "SOURCECRS"];
+    if keywords.iter().any(|k| node.is(k)) {
         return Some(node);
     }
-    if node.is("COMPD_CS") || node.is("COMPOUNDCRS") {
-        return node.children().find_map(find_projected);
-    }
-    None
+    let around = AROUND.iter().any(|k| node.is(k));
+    around
+        .then(|| node.children().find_map(|c| find_crs(c, keywords)))
+        .flatten()
+}
+
+fn find_projected(node: &wkt::Node) -> Option<&wkt::Node> {
+    const PROJECTED: [&str; 3] = ["PROJCS", "PROJCRS", "PROJECTEDCRS"];
+    find_crs(node, &PROJECTED)
 }
 
 mod wkt {
@@ -313,6 +313,8 @@ mod wkt {
                     return Some(Node { keyword, args });
                 }
                 ',' => *pos += 1,
+                // The other kind of bracket: malformed, and no argument starts here.
+                ']' | ')' => return None,
                 '"' => {
                     *pos += 1;
                     let mut text = String::new();
@@ -1042,6 +1044,45 @@ mod tests {
                 "code {code}"
             );
         }
+    }
+
+    #[test]
+    fn mismatched_brackets_end_the_reader() {
+        for text in [
+            r#"GEOGCS["x")]"#,
+            r#"PROJCS["x",)]"#,
+            r#"PROJCS("x"]"#,
+            r#"PROJCS["x",UNIT["metre",1)]"#,
+            r#"GEOGCS["x""#,
+            "PROJCS[",
+            "]",
+            "",
+        ] {
+            assert!(wkt::parse(text).is_none(), "{text}");
+            assert_eq!(linear_unit_metres(text), None, "{text}");
+            assert!(!angular_unit_is_degree(text), "{text}");
+        }
+        // Either kind of bracket may be used, each closed by its own kind.
+        let mixed = r#"PROJCS("x",UNIT["metre",1])"#;
+        assert_eq!(linear_unit_metres(mixed), Some(1.0));
+    }
+
+    #[test]
+    fn projected_crs_spellings_and_bound_crs() {
+        for keyword in ["PROJCS", "PROJCRS", "PROJECTEDCRS"] {
+            let crs = format!(r#"{keyword}["x",LENGTHUNIT["foot",0.3048]]"#);
+            for wkt in [
+                crs.clone(),
+                format!(r#"BOUNDCRS[SOURCECRS[{crs}],TARGETCRS[GEOGCRS["y"]]]"#),
+                format!(r#"COMPOUNDCRS["z",{crs},VERTCRS["h"]]"#),
+            ] {
+                assert_eq!(linear_unit_metres(&wkt), Some(0.3048), "{wkt}");
+            }
+        }
+        // The target of a bound CRS is not the CRS of the coordinates.
+        let target =
+            r#"BOUNDCRS[SOURCECRS[GEOGCRS["y"]],TARGETCRS[PROJCRS["x",LENGTHUNIT["m",1]]]]"#;
+        assert_eq!(linear_unit_metres(target), None);
     }
 
     #[test]
