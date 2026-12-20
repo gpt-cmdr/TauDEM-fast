@@ -16,6 +16,7 @@ pub mod dinf_tiled;
 pub mod distdown;
 mod flat_level;
 mod flood;
+pub mod geodesic;
 pub mod pipeline_tiled;
 pub mod pitremove_tiled;
 pub mod polygonize;
@@ -26,7 +27,10 @@ pub mod threshold;
 pub mod tiling;
 
 pub use area::{DualArea, area_d8, area_d8_dual, try_area_d8, try_area_d8_dual};
-pub use areadinf::{DualDinfArea, area_dinf, area_dinf_dual, try_area_dinf, try_area_dinf_dual};
+pub use areadinf::{
+    DualDinfArea, area_dinf, area_dinf_dual, try_area_dinf, try_area_dinf_dual,
+    try_area_dinf_geodesic,
+};
 pub use cycle::FlowCycle;
 pub use d8::{D8Result, SteepFlow, Surface, d8_flow, d8_steep};
 pub use dinf::{ANGLE_NODATA, DinfResult, dinf_flow};

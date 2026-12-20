@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::{error::Error, path::Path};
 
 use crate::georef::external_geo_transform;
+use taudem_fast::geodesic::{in_degrees, row_cells};
 use taudem_fast::pitremove_tiled::SolvedPitRemove;
 use taudem_fast::tiling::{self, AsyncTileWriter, HaloWindow, Rect, TileSpec};
 use taudem_fast::{DIRECTION_NODATA, Grid, INVALID_DIRECTION};
@@ -141,6 +142,31 @@ impl Raster {
         (A * cos * dx, dy)
     }
 
+    /// The true cell width and height of every row in metres when `geodesic`
+    /// (`--geodesic-area`) and the CRS is geographic. `None` selects TauDEM's
+    /// cell sizes; on a geographic CRS this prints `warning`, which gets
+    /// TauDEM's size of every row.
+    pub fn area_cells(
+        &self,
+        geodesic: bool,
+        warning: impl FnOnce(&[(f64, f64)]) -> String,
+    ) -> Result<Option<Vec<(f64, f64)>>> {
+        let crs = self.input.crs();
+        if !geodesic {
+            if crs.is_geographic() {
+                eprintln!("taudem-fast: warning: {}", warning(&self.spacing()?));
+            }
+            return Ok(None);
+        }
+        in_degrees(&crs)
+            .and_then(|degrees| {
+                degrees
+                    .then(|| row_cells(self.geo_transform, self.input.height()))
+                    .transpose()
+            })
+            .map_err(|error| format!("--geodesic-area: {error}").into())
+    }
+
     pub fn check_threshold_mask(&self, mask: &Self) -> Result<()> {
         self.check_grid_spacing(mask, "threshold mask")
     }
@@ -260,6 +286,18 @@ impl Raster {
         })?;
         Ok(mask)
     }
+}
+
+/// The warning for AreaDinf on a geographic CRS without `--geodesic-area`.
+pub fn sca_warning(spacing: &[(f64, f64)]) -> String {
+    let (dx, dy) = spacing[spacing.len() / 2];
+    format!(
+        "geographic CRS: as in C++ TauDEM, AreaDinf counts one cell width per cell, not the \
+         cell's area, so the specific catchment area of flow to the north or south is {:.3} \
+         times the true one at the middle row. Use --geodesic-area for true WGS84 cell areas, \
+         or a projected DEM.",
+        dx / dy
+    )
 }
 
 /// A D8 code read from a direction raster: `0..=8`, [`DIRECTION_NODATA`] for

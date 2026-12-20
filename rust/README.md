@@ -16,16 +16,16 @@ taudem-fast d8flowdir -fel fel.tif -p p.tif -sd8 sd8.tif
 taudem-fast aread8 -p p.tif -ad8 ad8.tif [-nc | --ad8-nc ad8nc.tif] [--exact-area]
 taudem-fast threshold -ssa area.tif -src src.tif [-thresh 100] [-mask mask.tif]
 taudem-fast dinfflowdir -fel fel.tif -ang ang.tif -slp slp.tif
-taudem-fast areadinf -ang ang.tif -sca sca.tif [-wg weights.tif] [-nc | --sca-nc unchecked.tif]
+taudem-fast areadinf -ang ang.tif -sca sca.tif [-wg weights.tif] [-nc | --sca-nc unchecked.tif] [--geodesic-area]
 taudem-fast dinfdistdown -ang ang.tif -src src.tif -dd dd.tif [-fel fel.tif] [-m ave|max|min h|v|p|s] [-wg weights.tif] [-nc]
 taudem-fast streamnet -fel fel.tif -p p.tif -ad8 ad8.tif -src src.tif \
                      -ord ord.tif -tree tree.dat -coord coord.dat -net net.shp -w w.tif \
-                     [--emulate-ranks N] [-sw]
+                     [--emulate-ranks N] [-sw] [--geodesic-area]
 taudem-fast pipeline -z dem.tif [-fel fel.tif] [-p p.tif] [-sd8 sd8.tif] [-ad8 ad8.tif]
                    [-4] [-depmask mask.tif] [-nc | --ad8-nc ad8nc.tif]
                    [-src src.tif [-thresh 100]]
 taudem-fast pipeline --dinf -z dem.tif [-fel fel.tif] [-ang ang.tif] [-slp slp.tif]
-                   [-sca sca.tif] [-4] [-depmask mask.tif] [-nc | --sca-nc unchecked.tif]
+                   [-sca sca.tif] [-4] [-depmask mask.tif] [-nc | --sca-nc unchecked.tif] [--geodesic-area]
 taudem-fast polygonize -w w.tif -fel fel.tif -checked ad8.tif -net net.shp -o DIR [...]
 taudem-fast edge-qa -fel fel.tif -checked ad8.tif -qa qa.json [...]
 taudem-fast delineate -z dem.tif --out DIR (--stream-area-sqmi SQMI | --thresh CELLS) [...]
@@ -133,6 +133,36 @@ The in-memory implementation supports up to 4,294,967,295 cells, subject
 to available memory. The kernels are also available through the library.
 AreaD8 outlet filtering (`-o`) and weight grids (`-wg`) and D8FlowDir
 imposed directions (`-sfdr`) are future work.
+
+## Areas on a geographic CRS
+
+In degrees, C++ TauDEM's `areadinf` counts one cell width per cell instead of
+the cell's area, and its `streamnet` gives every cell the area of the middle
+row's cell ([details](../docs/upstream-behavior.md)). `areadinf`,
+`pipeline --dinf` and `streamnet` keep those values by default and print a
+warning on stderr; the exit code stays 0.
+
+`--geodesic-area` uses each cell's true area on the WGS84 ellipsoid, whatever
+the datum, summed in Float64:
+
+- `areadinf` and `pipeline --dinf` divide the contributing area by the cell's
+  width across the flow: the east-west size for flow to the north or south, the
+  north-south size for flow to the east or west, and
+  `sqrt((dx sin a)^2 + (dy cos a)^2)` for flow angle `a`. The result is in
+  metres and equals TauDEM's definition on square cells. In-memory and tiled
+  runs give the same samples.
+- `streamnet` sums the areas along `-p`, in square metres. `-ad8` must
+  be the plain cell count of the same `-p`; an area computed with weights or
+  outlets is an error. Float32 counts above 2^24 are
+  rounded, so there it must only be between 2^24 and twice the count. An
+  `-ad8` nodata cell on a stream keeps its negative value. Expect 12 more bytes
+  of memory per cell.
+
+The other outputs do not change. On a projected CRS the option changes nothing.
+It needs a north-up grid with no cell edge past a pole. It refuses a raster
+without a CRS, a geographic CRS not in degrees, any other CRS that is not
+projected (geocentric, rotated pole, vertical, engineering), and
+`areadinf -wg`, whose weights replace the cell size.
 
 ## Distance down to the stream and HAND
 

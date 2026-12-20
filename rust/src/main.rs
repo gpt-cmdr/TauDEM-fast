@@ -31,7 +31,7 @@ use taudem_fast::threshold::{STREAM_NODATA, threshold};
 use taudem_fast::tiling::{ExecutionMode, ExecutionOptions, TileSpec, auto_tile_size};
 use taudem_fast::{
     ANGLE_NODATA, FEL_NODATA, Grid, SCALAR_NODATA, Surface, d8_steep, dinf_flow, pit_remove,
-    try_area_d8, try_area_d8_dual, try_area_dinf, try_area_dinf_dual,
+    try_area_d8, try_area_d8_dual, try_area_dinf, try_area_dinf_dual, try_area_dinf_geodesic,
 };
 use terrio::open_raster_lazy;
 
@@ -44,17 +44,18 @@ taudem-fast d8flowdir  -fel FILLED -p DIRECTIONS -sd8 SLOPE
 taudem-fast aread8     -p DIRECTIONS -ad8 AREA [-nc | --ad8-nc UNCHECKED] [--exact-area]
 taudem-fast dinfflowdir -fel FILLED -ang ANGLES -slp SLOPE
 taudem-fast areadinf   -ang ANGLES -sca AREA [-wg WEIGHTS] [-nc | --sca-nc UNCHECKED]
+                         [--geodesic-area]
 taudem-fast threshold  -ssa AREA -src STREAMS [-thresh VALUE] [-mask MASK]
 taudem-fast streamnet  -fel FILLED -p DIRECTIONS -ad8 AREA -src STREAMS
                          -ord ORDER -tree TREE -coord COORD -net NETWORK.shp -w LABELS
-                         [--emulate-ranks N] [-sw] (in-memory only)
+                         [--emulate-ranks N] [-sw] [--geodesic-area] (in-memory only)
 taudem-fast pipeline   -z DEM [-fel FILLED] [-p DIRECTIONS] [-sd8 SLOPE] [-ad8 AREA]
                          [-4] [-depmask MASK] [-nc | --ad8-nc UNCHECKED]
                          [-src STREAMS [-thresh VALUE]]
                          [--cog-dir DIR [--cell-area-sqft SQFT]]
 taudem-fast pipeline   --dinf -z DEM [-fel FILLED] [-ang ANGLES] [-slp SLOPE]
                          [-sca AREA] [-4] [-depmask MASK] [-nc | --sca-nc UNCHECKED]
-                         (in-memory only)
+                         [--geodesic-area] (in-memory only)
 Every subcommand above also accepts --profile-json PATH, --mode auto|in-memory|tiled,
 --max-memory BYTES (such as 4G), --tile-size CELLS and --scratch-dir DIR.
 dinfdistdown (below) accepts only --profile-json, --mode auto|in-memory and
@@ -82,6 +83,10 @@ fused: the DEM is read once and every stage shares one tile cache.
 memory. Tiled outputs match the in-memory ones bit for bit; --exact-area
 (tiled aread8 only) instead sums exact integer counts, which differ from
 TauDEM's float sums above 2^24 cells.
+On a geographic CRS, areadinf, pipeline --dinf and streamnet compute area from
+one cell width or the middle row's cell, as C++ TauDEM does, and warn on stderr.
+--geodesic-area uses each cell's true WGS84 area instead (not a TauDEM result);
+it changes nothing on a projected CRS and cannot be used with areadinf -wg.
 Set RAYON_NUM_THREADS to control the number of worker threads.
 
 Catchment polygons, stream and outlet GeoParquet, and coverage QA:
@@ -132,13 +137,16 @@ fn run(args: Vec<String>) -> Result<()> {
         "d8flowdir" => (&["-fel", "-p", "-sd8"], &[]),
         "aread8" => (&["-p", "-ad8"], &["-nc", "--ad8-nc", "--exact-area"]),
         "dinfflowdir" => (&["-fel", "-ang", "-slp"], &[]),
-        "areadinf" => (&["-ang", "-sca"], &["-nc", "--sca-nc", "-wg"]),
+        "areadinf" => (
+            &["-ang", "-sca"],
+            &["-nc", "--sca-nc", "-wg", "--geodesic-area"],
+        ),
         "threshold" => (&["-ssa", "-src"], &["-thresh", "-mask"]),
         "streamnet" => (
             &[
                 "-fel", "-p", "-ad8", "-src", "-ord", "-tree", "-coord", "-net", "-w",
             ],
-            &["--emulate-ranks", "-sw"],
+            &["--emulate-ranks", "-sw", "--geodesic-area"],
         ),
         "pipeline" => (
             &["-z"],
@@ -160,6 +168,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 "-slp",
                 "-sca",
                 "--sca-nc",
+                "--geodesic-area",
             ],
         ),
         _ => return Err(format!("unknown subcommand {command}\n{HELP}").into()),
@@ -187,7 +196,10 @@ fn run(args: Vec<String>) -> Result<()> {
             }
             .into());
         }
-        let value = if matches!(flag, "-4" | "-nc" | "--exact-area" | "-sw" | "--dinf") {
+        let value = if matches!(
+            flag,
+            "-4" | "-nc" | "--exact-area" | "-sw" | "--dinf" | "--geodesic-area"
+        ) {
             ""
         } else {
             args.next()
@@ -237,6 +249,10 @@ fn run(args: Vec<String>) -> Result<()> {
     if sca_nc.is_some() && sca_nc == options.get("-sca").copied() {
         return Err("-sca and --sca-nc require distinct output paths".into());
     }
+    let geodesic = options.contains_key("--geodesic-area");
+    if geodesic && options.contains_key("-wg") {
+        return Err("--geodesic-area cannot be used with -wg, which replaces the cell area".into());
+    }
     if command == "pipeline" {
         let dinf_outputs = ["-ang", "-slp", "-sca", "--sca-nc"];
         let d8_only = [
@@ -256,6 +272,9 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         if !dinf_pipeline && dinf_outputs.iter().any(|flag| options.contains_key(flag)) {
             return Err("pipeline D-infinity outputs require --dinf".into());
+        }
+        if !dinf_pipeline && geodesic {
+            return Err("pipeline --geodesic-area requires --dinf; D8 area is a cell count".into());
         }
     }
     if command == "pipeline" && options.contains_key("-thresh") && !options.contains_key("-src") {
@@ -284,6 +303,14 @@ fn run(args: Vec<String>) -> Result<()> {
             })
         })
         .transpose()?;
+    if options.contains_key("--cell-area-sqft")
+        && Raster::open(options["-z"])?.crs().is_geographic()
+    {
+        eprintln!(
+            "taudem-fast: warning: geographic CRS: flow_accumulation_sqmi gives every cell the \
+             same --cell-area-sqft, but true cell areas change with latitude. Use a projected DEM."
+        );
+    }
     // Thresholdmn.cpp reads the cutoff with sscanf("%f"), and Threshold.cpp
     // compares that float directly with each float32 SSA sample.
     let cutoff = options
@@ -478,10 +505,21 @@ fn run(args: Vec<String>) -> Result<()> {
                      nodata: f32,
                      spacing: &[(f64, f64)],
                      weights: Option<&[f32]>| {
+        // Weights replace the cell size; a pipeline need not write the area.
+        let writes = options.contains_key("-sca") || sca_nc.is_some();
+        let cells = if weights.is_some() || !writes {
+            None
+        } else {
+            raster.area_cells(geodesic, io::sca_warning)?
+        };
+        let dual = || match &cells {
+            Some(cells) => try_area_dinf_geodesic(grid, angles, nodata, spacing, cells),
+            None => try_area_dinf_dual(grid, angles, nodata, spacing, weights),
+        };
         let start = Instant::now();
         let span = profile::span("areadinf");
         let area = if sca_nc.is_some() && options.contains_key("-sca") {
-            let both = try_area_dinf_dual(grid, angles, nodata, spacing, weights)?;
+            let both = dual()?;
             drop(span);
             timings.stage("AreaDinf", start);
             output(
@@ -495,14 +533,14 @@ fn run(args: Vec<String>) -> Result<()> {
             timings.add("AreaDinf masking", start.elapsed());
             area
         } else {
-            let area = try_area_dinf(
-                grid,
-                angles,
-                nodata,
-                spacing,
-                weights,
-                check_contamination && sca_nc.is_none(),
-            )?;
+            let check = check_contamination && sca_nc.is_none();
+            let area = if cells.is_none() {
+                try_area_dinf(grid, angles, nodata, spacing, weights, check)?
+            } else if check {
+                dual()?.into_checked()
+            } else {
+                dual()?.unchecked
+            };
             drop(span);
             timings.stage("AreaDinf", start);
             output(
@@ -849,6 +887,8 @@ fn in_memory_bytes(command: &str, cells: u64, has_mask: bool) -> u64 {
         "pitremove" => 6.5 + if has_mask { 1.0 } else { 0.0 },
         "aread8" => 7.5,
         "dinfflowdir" => 40.0,
+        // Float64 areas.
+        "areadinf --geodesic-area" => 22.0,
         "areadinf" => {
             if has_mask {
                 22.0
@@ -906,6 +946,8 @@ fn wants_tiled(
             let estimate = in_memory_bytes(
                 if options.contains_key("--dinf") {
                     "dinfflowdir"
+                } else if options.contains_key("--geodesic-area") {
+                    "areadinf --geodesic-area"
                 } else {
                     command
                 },

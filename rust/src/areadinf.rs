@@ -4,11 +4,69 @@ use std::collections::VecDeque;
 
 use rayon::prelude::*;
 
+use crate::geodesic::specific_area;
 use crate::{FlowCycle, Grid, OPPOSITE, SCALAR_NODATA, dinf::PI, missing, profile};
 
 const COUNT: u8 = 15;
 const EDGE: u8 = 128;
 const INACTIVE: u8 = u8::MAX;
+
+/// The running total: Float32 as in TauDEM, or Float64 for true cell areas.
+pub(crate) trait Total: Copy + Into<f64> + Send {
+    /// A total with a tile perimeter cell's state in one value; zero is none.
+    type Packed: Copy + Default + PartialEq + Send + Sync;
+    fn round(value: f64) -> Self;
+    fn pack(self, state: u16) -> Self::Packed;
+    fn unpack(packed: Self::Packed) -> (Self, u16);
+}
+
+impl Total for f32 {
+    type Packed = u64;
+    fn round(value: f64) -> Self {
+        value as f32
+    }
+    fn pack(self, state: u16) -> u64 {
+        u64::from(state) << 32 | u64::from(self.to_bits())
+    }
+    fn unpack(packed: u64) -> (Self, u16) {
+        (f32::from_bits(packed as u32), (packed >> 32) as u16)
+    }
+}
+
+impl Total for f64 {
+    type Packed = u128;
+    fn round(value: f64) -> Self {
+        value
+    }
+    fn pack(self, state: u16) -> u128 {
+        u128::from(state) << 64 | u128::from(self.to_bits())
+    }
+    fn unpack(packed: u128) -> (Self, u16) {
+        (f64::from_bits(packed as u64), (packed >> 64) as u16)
+    }
+}
+
+/// Whether an upstream total is nodata.
+#[inline]
+pub(crate) fn no_total(value: f64) -> bool {
+    (value - f64::from(SCALAR_NODATA)).abs() < f64::from(1.0e-5f32)
+}
+
+/// What each cell adds to the total.
+#[derive(Clone, Copy)]
+enum Local<'a> {
+    /// The row's cell width, as in TauDEM.
+    Width,
+    Weights(&'a [f32]),
+    /// The area of the row's cell.
+    Area(&'a [(f64, f64)]),
+}
+
+impl<'a> Local<'a> {
+    fn new(weights: Option<&'a [f32]>) -> Self {
+        weights.map_or(Self::Width, Self::Weights)
+    }
+}
 
 /// Specific catchment area. Local input is the row's cell width, or the raw
 /// weight sample when a weight raster is provided.
@@ -47,6 +105,31 @@ pub fn try_area_dinf(
     } else {
         result.unchecked
     })
+}
+
+/// Specific catchment area in metres from the true area of each cell:
+/// `cells` has every row's cell width and height in metres
+/// ([`crate::geodesic::row_cells`]). Areas are split between neighbors as in
+/// [`area_dinf`], summed in Float64 and divided by the cell's width across the
+/// flow. Not a TauDEM result.
+pub fn try_area_dinf_geodesic(
+    grid: Grid,
+    angles: &[f32],
+    nodata: f32,
+    spacing: &[(f64, f64)],
+    cells: &[(f64, f64)],
+) -> Result<DualDinfArea, FlowCycle> {
+    assert_eq!(cells.len(), grid.height());
+    let (area, state) = totals::<f64>(grid, angles, nodata, spacing, Local::Area(cells), true);
+    let mut unchecked = vec![SCALAR_NODATA; grid.cells()];
+    unchecked.par_iter_mut().enumerate().for_each(|(i, out)| {
+        if !no_total(area[i]) {
+            *out = specific_area(area[i], angles[i], cells[i / grid.width()]);
+        }
+    });
+    let result = DualDinfArea { unchecked, state };
+    result.check_cycles(grid)?;
+    Ok(result)
 }
 
 pub struct DualDinfArea {
@@ -187,8 +270,22 @@ fn accumulate(
     weights: Option<&[f32]>,
     check_contamination: bool,
 ) -> DualDinfArea {
-    assert_eq!(angles.len(), grid.cells());
     assert!(weights.is_none_or(|w| w.len() == grid.cells()));
+    let local = Local::new(weights);
+    let (unchecked, state) = totals(grid, angles, nodata, spacing, local, check_contamination);
+    DualDinfArea { unchecked, state }
+}
+
+/// The unchecked totals and the traversal's cell states.
+fn totals<T: Total>(
+    grid: Grid,
+    angles: &[f32],
+    nodata: f32,
+    spacing: &[(f64, f64)],
+    local: Local<'_>,
+    check_contamination: bool,
+) -> (Vec<T>, Vec<u8>) {
+    assert_eq!(angles.len(), grid.cells());
     assert!(spacing.len() == 1 || spacing.len() == grid.height());
     let rows: Vec<_> = spacing.iter().copied().map(Fractions::new).collect();
     let params = |row| &rows[if rows.len() == 1 { 0 } else { row }];
@@ -231,31 +328,38 @@ fn accumulate(
     drop(prepare);
 
     let _traverse = profile::span("areadinf.traverse");
-    let mut unchecked = vec![SCALAR_NODATA; grid.cells()];
+    let mut unchecked = vec![T::round(f64::from(SCALAR_NODATA)); grid.cells()];
     while let Some(cell) = ready.pop_front() {
         let i = cell as usize;
-        let mut area = 0.0f32;
+        let mut area = T::round(0.0);
         let mut contaminated = state[i] & EDGE != 0;
         // Pull in the original E, NE, N, ... order. Each weighted addition
-        // is evaluated in double, then stored back to float before the next.
+        // is evaluated in double, then stored back to `T` before the next.
         grid.for_neighbors(i, 1, |k, j| {
             let incoming = usize::from(OPPOSITE[k]);
             if outgoing[j] == INACTIVE || outgoing[j] & (1 << (incoming - 1)) == 0 {
                 return;
             }
-            let upstream = unchecked[j];
-            if (upstream - SCALAR_NODATA).abs() < 1.0e-5 {
+            let upstream: f64 = unchecked[j].into();
+            if no_total(upstream) {
                 contaminated = true;
             } else {
                 contaminated |= state[j] & EDGE != 0;
                 let p = params(j / grid.width()).proportion(angles[j], incoming);
-                area = (f64::from(area) + p * f64::from(upstream)) as f32;
+                area = T::round(area.into() + p * upstream);
             }
         });
-        unchecked[i] = match weights {
-            Some(w) => area + w[i],
-            None => (f64::from(area) + params(i / grid.width()).width) as f32,
+        // Rounding a Float64 sum of two Float32 values to Float32 gives the
+        // same result as adding them in Float32.
+        let own = match local {
+            Local::Width => params(i / grid.width()).width,
+            Local::Weights(w) => f64::from(w[i]),
+            Local::Area(cells) => {
+                let (dx, dy) = cells[i / grid.width()];
+                dx * dy
+            }
         };
+        unchecked[i] = T::round(area.into() + own);
         if check_contamination && contaminated {
             state[i] |= EDGE;
         }
@@ -275,7 +379,7 @@ fn accumulate(
             }
         }
     }
-    DualDinfArea { unchecked, state }
+    (unchecked, state)
 }
 
 #[cfg(test)]
@@ -298,6 +402,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every cell's area reaches the cells whose flow ends or leaves the grid.
+    #[test]
+    fn true_areas_are_conserved() {
+        let grid = Grid::new(40, 60).unwrap();
+        let transform = [-90.0, 0.1, 0.0, 48.0, 0.0, -0.1];
+        let cells = crate::geodesic::row_cells(transform, 60).unwrap();
+        // Angles between south-west and south-east cannot form a cycle.
+        let angles: Vec<f32> = (0..grid.cells())
+            .map(|i| 4.0 + ((i * 7919) % 1000) as f32 * 0.0014)
+            .collect();
+        let local = Local::Area(&cells);
+        let (area, _) = totals::<f64>(grid, &angles, -9999.0, &cells, local, false);
+        let mut left = 0.0;
+        for (i, &area) in area.iter().enumerate() {
+            let shares = Fractions::new(cells[i / 40]);
+            let inside: f64 = (1..9)
+                .filter(|&k| grid.neighbor(i, i % 40, k).is_some())
+                .map(|k| shares.proportion(angles[i], k))
+                .sum();
+            left += area * (1.0 - inside);
+        }
+        let total: f64 = cells.iter().map(|(dx, dy)| 40.0 * dx * dy).sum();
+        assert!((left / total - 1.0).abs() < 1.0e-12, "{left} {total}");
     }
 
     #[test]

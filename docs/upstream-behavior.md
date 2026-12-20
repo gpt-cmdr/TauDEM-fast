@@ -52,6 +52,43 @@ neighbor direction without being on it; `Base/logan.tif` has no share between
 `rust/tests/dinf_characterization.rs` fixes both behaviors. A change that moves
 those values changes output relative to C++ TauDEM.
 
+## AreaDinf and StreamNet areas are wrong on a geographic CRS
+
+Applies to C++ `areadinf` and `streamnet`, and to taudem-fast by default, when
+the rasters are in degrees. TauDEM computes a cell width and height in metres
+for every row and uses them for slopes, angles and stream lengths, but not
+consistently for area:
+
+- **`areadinf`** adds the row's cell width for each cell, not its area. The
+  result is right for flow to the east or west. For flow to the north or south
+  it is the true specific catchment area times the cell's width/height ratio:
+  0.709 at 45 degrees N, and 0.5 near 60 degrees. `-wg` replaces the cell
+  width, so weighted runs are not affected.
+- **`streamnet`** multiplies the AreaD8 cell count by the area of the middle
+  row's cell (`DSContArea`, `USContArea` and the last column of `coord.dat`).
+  On a grid centred on 45 degrees N, a stream in the first or last row gets an
+  area about 0.9% off if the grid covers 1 degree of latitude, and 10% off if it
+  covers 10 degrees.
+
+Both tools give exit code 0 and no message in C++. taudem-fast writes the same
+values and prints a warning on stderr. `--geodesic-area` (`areadinf`,
+`pipeline --dinf`, `streamnet`) computes the areas from each cell's true size
+on the WGS84 ellipsoid; that is not a TauDEM result. A projected DEM avoids
+the problem. Measurements:
+[bench/results/geodesic-area-2026-12.md](../bench/results/geodesic-area-2026-12.md).
+
+The other ported tools need no warning: `aread8` counts cells, `threshold`
+compares those counts, `d8flowdir`, `dinfflowdir` and `dinfdistdown` use
+the size of each row, and `delineate` and `polygonize` refuse a geographic
+CRS. Remember that a fixed cell count is a different area at each latitude.
+
+TauDEM takes each row's size at the latitude of the row below it
+(`yllcenter` in `src/tiffIO.cpp` is half a cell south of the grid instead of
+half a cell inside it), in Float32. At 45 degrees that is 0.03% of the cell
+area for 1 arc-minute cells. `--geodesic-area` uses the row's own centre for
+the area and keeps TauDEM's sizes for splitting flow between neighbors, so
+that the shares match the angles from `dinfflowdir`.
+
 ## AreaD8, AreaDinf and DinfDistDown give no message for cyclic directions
 
 C++ `aread8` and `areadinf` process a cell once every cell draining to it is
