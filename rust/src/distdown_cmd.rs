@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use taudem_fast::distdown::{
-    DISTANCE_NODATA, DistDownInput, Distance, Statistic, bytes_per_cell, dinf_dist_down,
+    DISTANCE_NODATA, DistDownInput, Distance, Statistic, bytes_per_cell, try_dinf_dist_down,
 };
 use taudem_fast::profile;
 use taudem_fast::tiling::{ExecutionMode, ExecutionOptions};
@@ -29,8 +29,10 @@ cell is on the stream where the STREAMS sample is >= 1. -nc keeps cells whose
 flow path leaves the grid or meets nodata. The output nodata is
 -3.4028235e38. It runs in memory only and refuses a raster whose estimated
 working set exceeds the memory budget (--max-memory, default as for the other
-commands). --mode tiled, --tile-size, --scratch-dir and -slp (accepted but
-unused by C++ TauDEM) are refused.";
+commands). Flow angles that contain a cycle are refused before any output is
+written; C++ TauDEM leaves the cells on or draining into it nodata. --mode
+tiled, --tile-size, --scratch-dir and -slp (accepted but unused by C++
+TauDEM) are refused.";
 
 const PATH_FLAGS: [&str; 5] = ["-ang", "-fel", "-src", "-dd", "-wg"];
 
@@ -184,7 +186,7 @@ pub fn run(args: &[String]) -> Result<()> {
     drop(reading);
 
     let compute = profile::span("dinfdistdown");
-    let result = dinf_dist_down(&DistDownInput {
+    let result = try_dinf_dist_down(&DistDownInput {
         grid,
         angles: &angles,
         angle_nodata: ang.nodata(),
@@ -195,7 +197,7 @@ pub fn run(args: &[String]) -> Result<()> {
         distance,
         statistic,
         check_contamination,
-    });
+    })?;
     drop(compute);
 
     let writing = profile::span("write");

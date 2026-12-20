@@ -2,8 +2,9 @@
 //! Detection of flow directions that go in circles.
 //!
 //! C++ AreaD8 and AreaDinf visit a cell once every cell draining to it is
-//! done, so cells on a cycle are never visited and stay nodata without a
-//! message. The commands refuse such input instead.
+//! done, and C++ DinfDistDown once every cell it drains to is done, so cells
+//! on a cycle are never visited and stay nodata without a message. The
+//! commands refuse such input instead.
 
 use std::fmt;
 
@@ -19,6 +20,9 @@ pub enum FlowCycle {
     },
     /// D-infinity: `cells` lie on a cycle or downstream of one.
     Dinf { cells: u64, first: (usize, usize) },
+    /// D-infinity distance down: `cells` lie on a cycle or drain into one
+    /// without reaching the stream first.
+    DinfDistDown { cells: u64, first: (usize, usize) },
 }
 
 impl fmt::Display for FlowCycle {
@@ -41,6 +45,15 @@ impl fmt::Display for FlowCycle {
                 "the D-infinity flow angles contain a cycle: {cells} cells lie on or \
                  downstream of it (the first at column {column}, row {row}, counted from \
                  0), so their contributing area is undefined"
+            ),
+            Self::DinfDistDown {
+                cells,
+                first: (column, row),
+            } => write!(
+                f,
+                "the D-infinity flow angles contain a cycle: {cells} cells lie on it or \
+                 drain into it before reaching the stream (the first at column {column}, \
+                 row {row}, counted from 0), so their distance down is undefined"
             ),
         }
     }

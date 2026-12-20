@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `aread8` and `areadinf` refuse flow directions that go in circles, in
-//! memory and tiled, instead of writing nodata there with exit code 0.
+//! `aread8`, `areadinf` and `dinfdistdown` refuse flow directions that go in
+//! circles, in memory and tiled, instead of writing nodata there with exit
+//! code 0.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use terrio::{
-    DataType, GeoTiffWriter, Raster, RasterConfig, RasterDataset, RasterElement, RasterWriteOptions,
+    DataType, GeoTiffWriter, Raster, RasterConfig, RasterDataset, RasterElement,
+    RasterWriteOptions, Window, open_raster_lazy,
 };
 
 const WIDTH: usize = 40;
@@ -111,15 +113,102 @@ fn aread8_refuses_a_cycle() {
     check(&dir, "aread8 -p", "-ad8");
 }
 
+fn angles(cyclic: bool) -> Vec<f32> {
+    let radians = |code: i16| f64::from(code - 1) * std::f64::consts::FRAC_PI_4;
+    codes(cyclic).iter().map(|&c| radians(c) as f32).collect()
+}
+
 #[test]
 fn areadinf_refuses_a_cycle() {
     let dir = directory("cycle_dinf");
-    let angles = |cyclic| -> Vec<f32> {
-        let radians = |code: i16| f64::from(code - 1) * std::f64::consts::FRAC_PI_4;
-        codes(cyclic).iter().map(|&c| radians(c) as f32).collect()
-    };
     let nodata = f64::from(taudem_fast::ANGLE_NODATA);
     write(&dir.join("good.tif"), DataType::F32, nodata, &angles(false));
     write(&dir.join("bad.tif"), DataType::F32, nodata, &angles(true));
     check(&dir, "areadinf -ang", "-sca");
+}
+
+/// `dinfdistdown` evaluates a cell once every cell it drains to is done, so
+/// it cannot evaluate the cells on a cycle or the cells that drain into one.
+/// In [`angles`] those are the 5 cells of row 3 west of column 5, the ring
+/// of 36 cells, the 63 cells inside it and the 90 cells west of it.
+const UPSTREAM_OF_CYCLES: &str = "194 cells";
+const FIRST_UPSTREAM: &str = "column 0, row 3";
+
+/// The stream is the east column in rows 0 to 14. Rows 15 to 29 drain off
+/// the east edge without meeting it, and column 0 of row 0 off the north
+/// edge: valid paths whose distance is nodata, not cycles.
+fn streams() -> Vec<f32> {
+    (0..WIDTH * HEIGHT)
+        .map(|i| f32::from(i % WIDTH == WIDTH - 1 && i / WIDTH < 15))
+        .collect()
+}
+
+fn read(path: &Path) -> Vec<f32> {
+    let raster = open_raster_lazy(path.to_str().unwrap()).unwrap();
+    let mut data = vec![0f32; WIDTH * HEIGHT];
+    raster
+        .read_geotiff_samples_into(Window::new(0, 0, WIDTH, HEIGHT), 1, None, &mut data)
+        .unwrap();
+    data
+}
+
+#[test]
+fn dinfdistdown_refuses_a_cycle() {
+    let dir = directory("cycle_distdown");
+    let nodata = f64::from(taudem_fast::ANGLE_NODATA);
+    let off_edge = |cyclic| {
+        let mut a = angles(cyclic);
+        a[0] = std::f32::consts::FRAC_PI_2;
+        a
+    };
+    write(
+        &dir.join("good.tif"),
+        DataType::F32,
+        nodata,
+        &off_edge(false),
+    );
+    write(&dir.join("bad.tif"), DataType::F32, nodata, &off_edge(true));
+    write(&dir.join("src.tif"), DataType::F32, -1.0, &streams());
+    let fel: Vec<f32> = (0..WIDTH * HEIGHT)
+        .map(|i| 100.0 - (i % WIDTH) as f32)
+        .collect();
+    write(&dir.join("fel.tif"), DataType::F32, -9999.0, &fel);
+    for method in ["ave h", "max h", "min h", "ave v", "max p", "min s"] {
+        for nc in ["", " -nc"] {
+            let options = format!(" -m {method} -fel fel.tif{nc}");
+            let good = run(
+                &dir,
+                &format!("dinfdistdown -ang good.tif -src src.tif -dd good_out.tif{options}"),
+            );
+            let message = String::from_utf8_lossy(&good.stderr);
+            assert!(good.status.success(), "{options}: {message}");
+            let distance = read(&dir.join("good_out.tif"));
+            let nodata = taudem_fast::distdown::DISTANCE_NODATA;
+            for (i, &d) in distance.iter().enumerate() {
+                let reaches_stream = i / WIDTH < 15 && i != 0;
+                if nc.is_empty() {
+                    assert_eq!(d != nodata, reaches_stream, "{options}: cell {i} = {d}");
+                } else if reaches_stream {
+                    assert_ne!(d, nodata, "{options}: cell {i}");
+                }
+            }
+
+            let bad = run(
+                &dir,
+                &format!("dinfdistdown -ang bad.tif -src src.tif -dd bad_out.tif{options}"),
+            );
+            let message = String::from_utf8_lossy(&bad.stderr);
+            assert!(
+                !bad.status.success(),
+                "dinfdistdown{options} accepted a cycle"
+            );
+            for text in ["contain a cycle", UPSTREAM_OF_CYCLES, FIRST_UPSTREAM] {
+                assert!(message.contains(text), "dinfdistdown{options}: {message}");
+            }
+            assert!(
+                !dir.join("bad_out.tif").exists(),
+                "dinfdistdown{options} left an output"
+            );
+        }
+    }
 }

@@ -140,8 +140,9 @@ mpiexec -n 8 StreamNet -fel ... -p ... -ad8 ... -src ... -ord ... -tree ... -coo
   (tiled only) deliberately differs from TauDEM above 2^24 cells; do not use
   it when C++ equivalence is required.
 - After 0.1.2, `aread8` and `areadinf` stop with an error when the input
-  directions contain a cycle, instead of writing nodata there as C++ does. Fix
-  the direction raster; C++ TauDEM would only hide the problem.
+  directions contain a cycle, instead of writing nodata there as C++ does, and
+  so does `dinfdistdown` for a cycle that no stream cell breaks. Fix the
+  direction raster; C++ TauDEM would only hide the problem.
 - Put `--scratch-dir` on a fast local disk, never a cloud-synced folder.
 
 ## 6. Keep evidence

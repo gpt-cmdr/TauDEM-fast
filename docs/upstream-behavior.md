@@ -52,13 +52,21 @@ neighbor direction without being on it; `Base/logan.tif` has no share between
 `rust/tests/dinf_characterization.rs` fixes both behaviors. A change that moves
 those values changes output relative to C++ TauDEM.
 
-## AreaD8 and AreaDinf give no message for cyclic directions
+## AreaD8, AreaDinf and DinfDistDown give no message for cyclic directions
 
 C++ `aread8` and `areadinf` process a cell once every cell draining to it is
 done. Cells on a cycle of directions never are, so they stay nodata, and so
 does everything downstream of a D-infinity cycle. The exit code is 0. With edge
 checking on, this nodata looks like edge contamination. taudem-fast differs
 on purpose: it stops with an error that gives the number of cells.
+
+C++ `dinfdistdown` works the other way, from the stream up: it processes a
+cell once every cell it drains to is done. Cells on a cycle of angles never
+are, and neither is any cell that drains into one before reaching the stream,
+so all of them stay nodata with exit code 0, indistinguishable from paths that
+leave the grid or never meet the stream. taudem-fast stops with an error that
+gives the number of those cells. In both, a cycle through a stream cell is not
+a cycle, because a stream cell is done before the traversal starts.
 
 ## InunDepth gives no depth when the forecast equals a table flow
 

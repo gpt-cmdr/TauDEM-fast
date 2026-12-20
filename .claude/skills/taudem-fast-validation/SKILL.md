@@ -153,7 +153,7 @@ fel, `d8.tif` = p, `d8_slope.tif` = sd8, `d8_area_checked.tif` = ad8,
 | CRS WKT or PROJJSON text (`CRSDIFF`, `/base_crs/remarks`) | different GDAL/PROJ text for the same CRS | pass only if the CRS compares equal; report it |
 | Raster file bytes (compression, tiling, BigTIFF) | taudem-fast writes tiled Deflate | compare samples, never file hashes, across engines |
 | `aread8 --exact-area` above 2^24 cells | opt-in exact rounding | do not use it for equivalence runs |
-| `aread8` / `areadinf` on directions that contain a cycle (after 0.1.2) | C++ leaves the cells nodata and exits 0; taudem-fast stops with an error | expected; fix the input directions. From `d8flowdir` or `dinfflowdir` output it is a defect: report it |
+| `aread8` / `areadinf` / `dinfdistdown` on directions that contain a cycle (after 0.1.2) | C++ leaves the cells nodata and exits 0; taudem-fast stops with an error | expected; fix the input directions. From `d8flowdir` or `dinfflowdir` output it is a defect: report it |
 | Flats deeper than C++'s 16-bit levels (32,767) | C++ overflows and can route wrongly or leave cells nodata | expected; shallower flats must match exactly |
 | `.dat` / DBF decimal ties on non-Windows | taudem-fast follows 5.3.7's legacy ties on Windows, ties-to-even elsewhere | compare against a C++ run on the same OS family |
 | StreamNet link IDs / record order | depend on the MPI rank count | always match `--emulate-ranks` to C++ `-n` |

@@ -145,7 +145,9 @@ words in either order; the default is `ave h`. `-m ave v` is Height Above
 Nearest Drainage (HAND), the input to HAND flood inundation mapping. `-fel` is
 required for `v`, `p` and `s`. `-wg` weights the horizontal step; like C++
 TauDEM, `v` ignores it. `-nc` keeps cells whose path leaves the grid or meets
-nodata. Output nodata is TauDEM's `MISSINGFLOAT` (-3.4028235e38).
+nodata. Output nodata is TauDEM's `MISSINGFLOAT` (-3.4028235e38). A path that
+leaves the grid or ends without meeting the stream gives nodata; angles that
+contain a cycle are an error (see [Cyclic flow directions](#cyclic-flow-directions)).
 
 The command runs in memory only. It runs on `RAYON_NUM_THREADS` threads
 without global steps: a cell is computed as soon as the last cell it drains to
@@ -384,7 +386,17 @@ the cells on cycles, for D-infinity the cells on or downstream of one. C++
 TauDEM leaves these cells nodata and exits 0. `d8flowdir` and `dinfflowdir`
 are not known to produce cycles; they can come from edited rasters or other
 software. A D8 code 0 is not a cycle: as in C++, the cell southeast of it and
-everything downstream stay nodata. `dinfdistdown` does not check for cycles.
+everything downstream stay nodata.
+
+`dinfdistdown` refuses angles that contain a cycle the same way, before
+writing a distance. It works from the stream up, so the error counts the cells
+on a cycle or draining into one, including a cell that splits its flow between
+the stream and a cycle. A stream cell ends every path: a cycle through a
+stream cell is not a cycle. A path that leaves the grid, meets nodata or a cell
+with no flow angle, or never meets the stream is not a cycle either; it gives
+nodata, as in C++. In the library, `distdown::try_dinf_dist_down` and
+`try_dinf_dist_down_sequential` return `FlowCycle::DinfDistDown`;
+`dinf_dist_down` keeps C++'s silent nodata.
 
 ## Algorithm sources
 

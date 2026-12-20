@@ -19,6 +19,14 @@
   `try_area_dinf` and `try_area_dinf_dual` return this error. The tiled
   kernels return it too; `AreaOptions::allow_cycles` restores C++'s result
   for tiled AreaD8.
+- `dinfdistdown` now stops with an error, before writing `-dd`, when the flow
+  angles contain a cycle that does not pass through a stream cell. C++ TauDEM
+  and earlier versions wrote nodata on the cycle and on every cell draining
+  into it, and exited 0. The message gives the number of those cells and the
+  first one's column and row. Paths that leave the grid or never meet the
+  stream still give nodata without an error, and results without a cycle are
+  unchanged. In the library, `distdown::try_dinf_dist_down` and
+  `try_dinf_dist_down_sequential` return the new `FlowCycle::DinfDistDown`.
 - Document the D-infinity contributing-area loss shared by taudem-fast
   and C++ TauDEM. In the straight-path tests, loss reached 5.2% over
   1,000,000 cells towards W, with zero loss towards E and S.
