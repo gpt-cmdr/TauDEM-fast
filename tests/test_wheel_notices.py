@@ -28,7 +28,7 @@ VENDORED_LICENSE_SHA256: tuple[tuple[str, str], ...] = (
     ),
     (
         "licenses/taudem-fast-terrio/NOTICE",
-        "db8aa17892c9dc96640b71b9372947c4f3047dfd41d886c0f65efda1f283372c",
+        "690e62d62f1499921d765611fd78356adefca29a6872c472bb531b23bca00ab3",
     ),
     (
         "licenses/lz4_flex-0.14.2/LICENSE",
@@ -39,19 +39,19 @@ VENDORED_LICENSE_SHA256: tuple[tuple[str, str], ...] = (
         "7ca1297d23644e30bd489193a82a33f324e5fe33f25df4195649b91b883df967",
     ),
     (
-        "licenses/arrow-59.3.3/NOTICE.txt",
+        "licenses/arrow-60.2.0/NOTICE.txt",
         "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
     ),
     (
-        "licenses/arrow-array-59.3.3/LICENSE-MIT",
+        "licenses/arrow-array-60.2.0/LICENSE-MIT",
         "a01a418b6ffb1de8f4c3814e386b35e1a93a14529b68f17d286550f355b298e1",
     ),
     (
-        "licenses/brotli-8.0.4/LICENSE.BSD-3-Clause",
+        "licenses/brotli-9.1.6/LICENSE.BSD-3-Clause",
         "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
     ),
     (
-        "licenses/brotli-8.0.4/LICENSE.MIT",
+        "licenses/brotli-9.1.6/LICENSE.MIT",
         "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94",
     ),
     (

@@ -28,6 +28,6 @@ exe = find_taudem_fast_bin()
 and use it by default.
 
 TauDEM-fast is licensed under GPL-3.0-only, like upstream TauDEM. Upstream
-TauDEM and third-party notices (including `taudem-fast-terrio`) are bundled in
+TauDEM and third-party notices (including `terrio`) are bundled in
 the wheel's `.dist-info/licenses/` directory; see `THIRD_PARTY_NOTICES.md` and
 `licenses/taudem-fast-terrio/` in the source repository.

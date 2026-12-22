@@ -224,8 +224,8 @@ David Tarboton, Utah State University, and is distributed under `GPL-3.0-only`
 (see [LICENSE](LICENSE), [GPLv3license.txt](GPLv3license.txt), and the upstream
 TauDEM notice in [license.txt](license.txt)).
 
-Third-party dependency attributions — including `taudem-fast-terrio`
-(`MIT AND MPL-2.0 AND Apache-2.0`, compiled with the `geotiff` and `parquet`
+Third-party dependency attributions — including `terrio` (CLB fork,
+`MIT AND MPL-2.0 AND Apache-2.0`, compiled with the `geotiff` and `parquet`
 features) and its verbatim [LICENSE](licenses/taudem-fast-terrio/LICENSE) and
 [NOTICE](licenses/taudem-fast-terrio/NOTICE) under
 [licenses/taudem-fast-terrio/](licenses/taudem-fast-terrio/) — are documented
