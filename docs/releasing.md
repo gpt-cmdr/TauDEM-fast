@@ -25,7 +25,12 @@ Rust 1.99.1 and `Cargo.lock`, from a clean checkout of the triggering commit:
   it stages `taudem-fast-terrio` via `scripts/release/prepare-terrio-crate.py`
   from the pinned `CLB-Engineering-Corporation/terrio` commit, publishes it if
   that version is not already on crates.io, waits for index propagation, and
-  publishes `taudem-fast`. It can also be rerun on a tag via
+  publishes `taudem-fast`. While `rust/Cargo.toml` takes `terrio` as a git
+  dependency (the CLB fork at a pinned commit), it publishes only
+  `taudem-fast-terrio` and skips `taudem-fast`, because crates.io refuses git
+  dependencies; a crates.io release of `taudem-fast` then needs
+  `taudem-fast-terrio` repackaged from that commit and the dependency switched
+  back. It can also be rerun on a tag via
   `gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish_crates=true`.
 - `pypi` runs on `ubuntu-latest` inside the `pypi` GitHub environment (keeping
   `PYPI_API_TOKEN` off shared self-hosted runners). If `PYPI_API_TOKEN` is

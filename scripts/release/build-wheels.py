@@ -58,20 +58,20 @@ LICENSE_FILES: tuple[tuple[str, Path], ...] = (
         ROOT / "licenses" / "snap-1.1.2" / "COPYING",
     ),
     (
-        "licenses/arrow-59.3.3/NOTICE.txt",
-        ROOT / "licenses" / "arrow-59.3.3" / "NOTICE.txt",
+        "licenses/arrow-60.2.0/NOTICE.txt",
+        ROOT / "licenses" / "arrow-60.2.0" / "NOTICE.txt",
     ),
     (
-        "licenses/arrow-array-59.3.3/LICENSE-MIT",
-        ROOT / "licenses" / "arrow-array-59.3.3" / "LICENSE-MIT",
+        "licenses/arrow-array-60.2.0/LICENSE-MIT",
+        ROOT / "licenses" / "arrow-array-60.2.0" / "LICENSE-MIT",
     ),
     (
-        "licenses/brotli-8.0.4/LICENSE.BSD-3-Clause",
-        ROOT / "licenses" / "brotli-8.0.4" / "LICENSE.BSD-3-Clause",
+        "licenses/brotli-9.1.6/LICENSE.BSD-3-Clause",
+        ROOT / "licenses" / "brotli-9.1.6" / "LICENSE.BSD-3-Clause",
     ),
     (
-        "licenses/brotli-8.0.4/LICENSE.MIT",
-        ROOT / "licenses" / "brotli-8.0.4" / "LICENSE.MIT",
+        "licenses/brotli-9.1.6/LICENSE.MIT",
+        ROOT / "licenses" / "brotli-9.1.6" / "LICENSE.MIT",
     ),
     (
         "licenses/encoding_rs-0.8.44/COPYRIGHT",

@@ -43,9 +43,9 @@ mkdir -p -- \
     "$stage/binary/licenses/taudem-fast-terrio" \
     "$stage/binary/licenses/lz4_flex-0.14.2" \
     "$stage/binary/licenses/snap-1.1.2" \
-    "$stage/binary/licenses/arrow-59.3.3" \
-    "$stage/binary/licenses/arrow-array-59.3.3" \
-    "$stage/binary/licenses/brotli-8.0.4" \
+    "$stage/binary/licenses/arrow-60.2.0" \
+    "$stage/binary/licenses/arrow-array-60.2.0" \
+    "$stage/binary/licenses/brotli-9.1.6" \
     "$stage/binary/licenses/encoding_rs-0.8.44" \
     "$stage/binary/licenses/jpeg-encoder-0.7.1" \
     "$stage/$name-source"
@@ -58,10 +58,10 @@ install -m 0644 -- "$root/licenses/taudem-fast-terrio/LICENSE" "$stage/binary/li
 install -m 0644 -- "$root/licenses/taudem-fast-terrio/NOTICE" "$stage/binary/licenses/taudem-fast-terrio/NOTICE"
 install -m 0644 -- "$root/licenses/lz4_flex-0.14.2/LICENSE" "$stage/binary/licenses/lz4_flex-0.14.2/LICENSE"
 install -m 0644 -- "$root/licenses/snap-1.1.2/COPYING" "$stage/binary/licenses/snap-1.1.2/COPYING"
-install -m 0644 -- "$root/licenses/arrow-59.3.3/NOTICE.txt" "$stage/binary/licenses/arrow-59.3.3/NOTICE.txt"
-install -m 0644 -- "$root/licenses/arrow-array-59.3.3/LICENSE-MIT" "$stage/binary/licenses/arrow-array-59.3.3/LICENSE-MIT"
-install -m 0644 -- "$root/licenses/brotli-8.0.4/LICENSE.BSD-3-Clause" "$stage/binary/licenses/brotli-8.0.4/LICENSE.BSD-3-Clause"
-install -m 0644 -- "$root/licenses/brotli-8.0.4/LICENSE.MIT" "$stage/binary/licenses/brotli-8.0.4/LICENSE.MIT"
+install -m 0644 -- "$root/licenses/arrow-60.2.0/NOTICE.txt" "$stage/binary/licenses/arrow-60.2.0/NOTICE.txt"
+install -m 0644 -- "$root/licenses/arrow-array-60.2.0/LICENSE-MIT" "$stage/binary/licenses/arrow-array-60.2.0/LICENSE-MIT"
+install -m 0644 -- "$root/licenses/brotli-9.1.6/LICENSE.BSD-3-Clause" "$stage/binary/licenses/brotli-9.1.6/LICENSE.BSD-3-Clause"
+install -m 0644 -- "$root/licenses/brotli-9.1.6/LICENSE.MIT" "$stage/binary/licenses/brotli-9.1.6/LICENSE.MIT"
 install -m 0644 -- "$root/licenses/encoding_rs-0.8.44/COPYRIGHT" "$stage/binary/licenses/encoding_rs-0.8.44/COPYRIGHT"
 install -m 0644 -- "$root/licenses/encoding_rs-0.8.44/LICENSE-WHATWG" "$stage/binary/licenses/encoding_rs-0.8.44/LICENSE-WHATWG"
 install -m 0644 -- "$root/licenses/jpeg-encoder-0.7.1/LICENSE-IJG" "$stage/binary/licenses/jpeg-encoder-0.7.1/LICENSE-IJG"

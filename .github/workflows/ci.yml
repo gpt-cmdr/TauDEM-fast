@@ -87,6 +87,13 @@ jobs:
       - name: cargo test
         run: cargo test --manifest-path "$MANIFEST" --locked --release
 
+      # crates.io refuses git dependencies. While terrio comes from the CLB fork by git
+      # commit, skip the dry run, as release.yml skips the taudem-fast publish.
       - name: cargo publish --dry-run
         if: matrix.os == 'linux'
-        run: cargo publish --dry-run --manifest-path "$MANIFEST" --locked
+        run: |
+          if grep -qE '^\s*terrio\s*=.*git\s*=' "$MANIFEST"; then
+            echo "::notice::terrio is a git dependency; skipping cargo publish --dry-run (see docs/releasing.md)."
+            exit 0
+          fi
+          cargo publish --dry-run --manifest-path "$MANIFEST" --locked

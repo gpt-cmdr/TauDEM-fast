@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- terrio is now the CLB fork's `0.15.0` (commit `e1550cef`, synced with
+  opengeos/terrio 0.15), taken as a git dependency in place of crates.io
+  `taudem-fast-terrio` `0.10.1` (fork commit `a2bc9985`). No source change was
+  needed. Outputs are unchanged: every TauDEM-Test-Data parity output and every
+  raster, `.dat`, shapefile and `qa.json` of `streamnet` and `delineate` runs is
+  byte-identical to the old build, and GeoParquet tables and metadata are equal
+  (only the footer's `parquet-rs` version differs). The dependency graph drops
+  from about 160 to about 95 compiled crates (no Whitebox `wb*`, `geo`, `rstar`,
+  `spade`, `jxl-*` or `jpeg-encoder`); Arrow/Parquet are `60.2.0` and Brotli
+  `9.1.6`. `THIRD_PARTY_NOTICES.md` and the bundled notices follow. While the
+  git dependency stands, the release workflow skips the crates.io publish of
+  `taudem-fast` (see `docs/releasing.md`).
 - `dinfdistdown` now runs tiled: `--mode tiled`, and `--mode auto` (the
   default) when the in-memory estimate exceeds `--max-memory` or the raster has
   more than 2^32 - 1 cells. Earlier versions refused such rasters. Inputs,
