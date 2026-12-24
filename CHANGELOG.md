@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- terrio moves to the CLB fork's `main` at `2e4bfa30` (still `0.15.0`; adds
+  opengeos/terrio main `24ced228` and a geometry-validation fix). No source
+  change and no dependency change besides terrio and terrio-crs themselves.
+  Outputs are unchanged: every TauDEM-Test-Data parity output and every
+  `streamnet`/`delineate` output decodes equal to the `e1550cef` build (and is
+  byte-identical too). `licenses/taudem-fast-terrio/NOTICE` is the fork's root
+  `NOTICE` at `2e4bfa30`, which adds a SciPy notice for code taudem-fast does
+  not compile.
 - terrio is now the CLB fork's `0.15.0` (commit `e1550cef`, synced with
   opengeos/terrio 0.15), taken as a git dependency in place of crates.io
   `taudem-fast-terrio` `0.10.1` (fork commit `a2bc9985`). No source change was

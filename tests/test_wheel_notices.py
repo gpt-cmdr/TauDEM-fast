@@ -28,7 +28,7 @@ VENDORED_LICENSE_SHA256: tuple[tuple[str, str], ...] = (
     ),
     (
         "licenses/taudem-fast-terrio/NOTICE",
-        "690e62d62f1499921d765611fd78356adefca29a6872c472bb531b23bca00ab3",
+        "18e79be08349c00e9be4e48f11202f1b3d4b1f2fb1ee6a539aa8fff3ea790018",
     ),
     (
         "licenses/lz4_flex-0.14.2/LICENSE",

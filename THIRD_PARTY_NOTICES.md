@@ -45,7 +45,7 @@ Mulla (2014), Barnes (2016), and Barnes (2017) as documented in
   the notice files keep their `licenses/taudem-fast-terrio/` folder name.
 - **Upstream Project:** [`opengeos/terrio`](https://github.com/opengeos/terrio)
 - **Fork:** [`CLB-Engineering-Corporation/terrio`](https://github.com/CLB-Engineering-Corporation/terrio)
-  at commit `e1550cef750a7d23a428e4fd9ea6c6bc59d14322` (terrio `0.15.0`)
+  at commit `2e4bfa30f760b11e8a0f8d0cf6d13a4b442c429c` (terrio `0.15.0`)
 - **Authors & Copyright:** Copyright (c) 2026 **Qiusheng Wu and Terrio contributors**
 - **Declared Crate License Expression:**
   - `terrio`: `MIT AND MPL-2.0 AND Apache-2.0`
@@ -56,7 +56,9 @@ Mulla (2014), Barnes (2016), and Barnes (2017) as documented in
     (also byte-for-byte identical to `terrio-crs` `0.5.0`'s `LICENSE`)
   - [`licenses/taudem-fast-terrio/NOTICE`](licenses/taudem-fast-terrio/NOTICE)
     (carries the general EPSG Geodetic Parameter Dataset attribution and the
-    full verbatim `Apache License, Version 2.0` text; `terrio-crs` `0.5.0`'s
+    full verbatim `Apache License, Version 2.0` text; since `2e4bfa30` it also
+    carries the SciPy BSD-3-Clause notice for terrio's `ops/interpolate_na.rs`,
+    which is behind `vector-ops` and not compiled here; `terrio-crs` `0.5.0`'s
     dedicated `NOTICE` additionally attributes its compile-time-embedded
     `data/datum_anchor_epochs.tsv` table to the EPSG Geodetic Parameter Dataset
     owned by IOGP, derived through PROJ `9.9.0`'s database under the EPSG
@@ -70,7 +72,7 @@ In [`rust/Cargo.toml`](rust/Cargo.toml), `taudem-fast` compiles
 Cargo features enabled:
 
 ```toml
-terrio = { git = "https://github.com/CLB-Engineering-Corporation/terrio.git", rev = "e1550cef750a7d23a428e4fd9ea6c6bc59d14322", default-features = false, features = ["geotiff", "parquet"] }
+terrio = { git = "https://github.com/CLB-Engineering-Corporation/terrio.git", rev = "2e4bfa30f760b11e8a0f8d0cf6d13a4b442c429c", default-features = false, features = ["geotiff", "parquet"] }
 ```
 
 - **Always-enabled capabilities in the compiled `terrio` build
@@ -253,7 +255,7 @@ warranty disclaimer reproduced below:
 - `simd-adler32` `0.3.10` (<https://github.com/mcountryman/simd-adler32>):
   `Copyright (c) [2021] [Marvin Countryman]`
 - `terrio-crs` `0.5.0` (<https://github.com/opengeos/terrio>, CLB fork commit
-  `e1550cef`; `terrio` `0.15.0` itself is `MIT AND MPL-2.0 AND Apache-2.0`, see
+  `2e4bfa30`; `terrio` `0.15.0` itself is `MIT AND MPL-2.0 AND Apache-2.0`, see
   section 2):
   `Copyright (c) 2026 Qiusheng Wu and Terrio contributors` (verbatim file:
   [`licenses/taudem-fast-terrio/LICENSE`](licenses/taudem-fast-terrio/LICENSE))
