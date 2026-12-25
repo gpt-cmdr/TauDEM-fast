@@ -121,7 +121,11 @@ mpiexec -n 8 StreamNet -fel ... -p ... -ad8 ... -src ... -ord ... -tree ... -coo
   - `--stream-area-sqmi` converts square miles to cells from the CRS linear
     unit (US survey foot handled exactly); `--thresh` gives cells directly.
   - `delineate` and `polygonize` need a projected CRS with a known linear
-    unit and refuse others with `CRS_OR_UNITS_UNVERIFIED`. The raster tools
+    unit and refuse others with `CRS_OR_UNITS_UNVERIFIED`. After 0.1.2 they
+    also refuse one whose planar areas are more than 2% off the area on the
+    ground, such as Web Mercator; 0.1.2 and earlier give wrong areas there
+    without a message. Reproject to State Plane, UTM or an equal-area CRS.
+    The raster tools
     accept geographic DEMs (TauDEM's latitude-dependent cell lengths), so a
     geographic DEM can run through `pipeline`/`streamnet` but must be
     reprojected for `delineate`. On a geographic CRS `areadinf`,

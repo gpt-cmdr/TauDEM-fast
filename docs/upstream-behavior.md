@@ -73,8 +73,8 @@ consistently for area:
 Both tools give exit code 0 and no message in C++. taudem-fast writes the same
 values and prints a warning on stderr. `--geodesic-area` (`areadinf`,
 `pipeline --dinf`, `streamnet`) computes the areas from each cell's true size
-on the WGS84 ellipsoid; that is not a TauDEM result. A projected DEM avoids
-the problem. Measurements:
+on the WGS84 ellipsoid; that is not a TauDEM result. A DEM in a projected CRS
+that preserves area (next section) avoids the problem. Measurements:
 [bench/results/geodesic-area-2026-12.md](../bench/results/geodesic-area-2026-12.md).
 
 The other ported tools need no warning: `aread8` counts cells, `threshold`
@@ -88,6 +88,30 @@ half a cell inside it), in Float32. At 45 degrees that is 0.03% of the cell
 area for 1 arc-minute cells. `--geodesic-area` uses the row's own centre for
 the area and keeps TauDEM's sizes for splitting flow between neighbors, so
 that the shares match the angles from `dinfflowdir`.
+
+## Areas and slopes are planar on a projected CRS
+
+Applies to C++ `areadinf` and `streamnet`, and to taudem-fast by default.
+TauDEM takes the cell size from the geotransform, so areas are those of the
+map, not of the ground. In a State Plane or UTM zone the two are within 1% of
+each other in its area of use, and in an equal-area CRS they are the same. In
+other projections they are not. Web Mercator (EPSG:3857) gives 1.3 times the
+area on the ground at 29 degrees of latitude, 1.8 times at 41, 2.2 times at 48
+and 5.6 times at 65. World Mercator (EPSG:3395), Equidistant Cylindrical
+(EPSG:4087) and a State Plane or UTM zone far outside its area of use are wrong
+too.
+
+C++ gives no message. taudem-fast writes the same values, and `areadinf`,
+`pipeline --dinf` and `streamnet` print a warning on stderr where planar and
+ground area differ by more than 2%. What has no C++ counterpart stops with an
+error there instead: `delineate`, `polygonize`, `--geodesic-area`, and
+`pipeline --cog-dir` without `--cell-area-sqft`.
+
+Lengths are planar as well. In Web Mercator they are too large by about the
+square root of the factors above, so slopes from `d8flowdir` and `dinfflowdir`
+are too small by that much (0.67 times the true slope at 48 degrees) and
+distances from `dinfdistdown` too large. taudem-fast does not warn about those.
+Reproject the DEM.
 
 ## AreaD8, AreaDinf and DinfDistDown give no message for cyclic directions
 

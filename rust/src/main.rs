@@ -73,7 +73,9 @@ to 100. Pipeline --cog-dir also writes fim-commander's Float32 COGs there
 flow_accumulation_sqmi.tif (the primary area in square miles) and
 edge_contamination.tif (1 where the checked area is nodata on the DEM).
 The cell area comes from the geotransform and the CRS's linear unit unless
---cell-area-sqft gives it. Threshold -mask includes cells where the raw mask sample is >= 0.
+--cell-area-sqft gives it. That needs a projected CRS whose planar areas are
+within 2% of the area on the ground across the DEM, which Web Mercator's are not.
+Threshold -mask includes cells where the raw mask sample is >= 0.
 --profile-json writes phase timings, counters and memory use as JSON.
 --mode tiled runs out of core within --max-memory; auto (the default) runs
 tiled when the in-memory estimate exceeds the budget or the raster exceeds
@@ -85,8 +87,10 @@ memory. Tiled outputs match the in-memory ones bit for bit; --exact-area
 TauDEM's float sums above 2^24 cells.
 On a geographic CRS, areadinf, pipeline --dinf and streamnet compute area from
 one cell width or the middle row's cell, as C++ TauDEM does, and warn on stderr.
---geodesic-area uses each cell's true WGS84 area instead (not a TauDEM result);
-it changes nothing on a projected CRS and cannot be used with areadinf -wg.
+--geodesic-area uses each cell's true WGS84 area instead (not a TauDEM result).
+On a projected CRS areas are planar and the option changes nothing. Where planar
+area is more than 2% off the area on the ground, these commands warn, and refuse
+the option. It cannot be used with areadinf -wg.
 Set RAYON_NUM_THREADS to control the number of worker threads.
 
 Catchment polygons, stream and outlet GeoParquet, and coverage QA:
@@ -286,7 +290,7 @@ fn run(args: Vec<String>) -> Result<()> {
     let cog_request = options
         .get("--cog-dir")
         .map(|dir| -> Result<CogRequest> {
-            let cell_area_sqft = options
+            let given = options
                 .get("--cell-area-sqft")
                 .map(|value| {
                     value
@@ -296,21 +300,14 @@ fn run(args: Vec<String>) -> Result<()> {
                         .ok_or_else(|| format!("invalid --cell-area-sqft value {value:?}"))
                 })
                 .transpose()?;
+            let cell_area_sqft = Raster::open(options["-z"])?.cell_area_sqft(given)?;
             std::fs::create_dir_all(dir).map_err(|error| format!("creating {dir}: {error}"))?;
             Ok(CogRequest {
                 dir: dir.into(),
-                cell_area_sqft,
+                sqmi_per_cell: cog::sqmi_per_cell(cell_area_sqft),
             })
         })
         .transpose()?;
-    if options.contains_key("--cell-area-sqft")
-        && Raster::open(options["-z"])?.crs().is_geographic()
-    {
-        eprintln!(
-            "taudem-fast: warning: geographic CRS: flow_accumulation_sqmi gives every cell the \
-             same --cell-area-sqft, but true cell areas change with latitude. Use a projected DEM."
-        );
-    }
     // Thresholdmn.cpp reads the cutoff with sscanf("%f"), and Threshold.cpp
     // compares that float directly with each float32 SSA sample.
     let cutoff = options
@@ -365,15 +362,6 @@ fn run(args: Vec<String>) -> Result<()> {
         timing.write += start.elapsed();
         Ok(())
     };
-    // The square miles per cell of flow_accumulation_sqmi.
-    let sqmi_per_cell = |raster: &Raster| -> Result<f64> {
-        let request = cog_request.as_ref().expect("--cog-dir");
-        Ok(cog::sqmi_per_cell(match request.cell_area_sqft {
-            Some(area) => area,
-            None => cog::cell_area_sqft(raster.header.geo_transform(), &raster.header.crs())
-                .map_err(|error| format!("--cog-dir: {error}; give --cell-area-sqft"))?,
-        }))
-    };
     // The areas' COG products: the primary area in square miles, and edge
     // contamination from the DEM's valid cells (`valid`, one bit per cell)
     // and the checked area (nodata where `checked_nodata`).
@@ -383,7 +371,7 @@ fn run(args: Vec<String>) -> Result<()> {
                            valid: &[u64],
                            checked_nodata: &(dyn Fn(usize) -> bool + Sync)|
      -> Result<()> {
-        let factor = sqmi_per_cell(raster)?;
+        let factor = cog_request.as_ref().expect("--cog-dir").sqmi_per_cell;
         write_cog(
             timings,
             raster,

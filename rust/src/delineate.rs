@@ -31,6 +31,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
+use taudem_fast::areal_scale::require_area_true;
 use taudem_fast::cog::{self, CogFile, CogProduct};
 use taudem_fast::polygonize::{self, BACKGROUND, LabelRows};
 use taudem_fast::profile;
@@ -50,7 +51,7 @@ use terrio::RasterDataset;
 
 use crate::io::{Product, Raster, Result, write};
 use crate::polygonize_cmd::{
-    GridInfo, Products, Qa, grid_info, python_json, qa_masks, read_streams, write_products,
+    GridInfo, Products, Qa, area_grid_info, python_json, qa_masks, read_streams, write_products,
 };
 
 pub const HELP: &str = "\
@@ -75,6 +76,9 @@ count directly. --emulate-ranks (default 8, fim-commander's mpi_ranks)
 reproduces StreamNet's link numbering for that many MPI ranks.
 --no-edge-check accumulates, thresholds and maps unchecked area;
 edge flags and QA still use the checked area.
+The DEM needs a projected CRS whose planar areas are within 2% of the area on
+the ground, such as State Plane, UTM or an equal-area CRS; Web Mercator is
+refused.
 --flow-direction-method dinfinity maps D-infinity angles and area and uses
 its checked area for edge flags. Streams and catchment labels use D8.
 --write-native-rasters DIR also writes the files the C++ chain leaves:
@@ -376,7 +380,8 @@ impl ThresholdSpec {
     /// The cutoff fim-commander passes to Threshold: `stream_area_sqmi *
     /// SQFT_PER_SQMI / cell_area_sqft`, with `cell_area_sqft = spacing**2`
     /// and `spacing = abs(transform.a) * ft_per_unit` (`execute_taudem`),
-    /// formatted `.17g` and read as Float32.
+    /// formatted `.17g` and read as Float32. Square miles need a CRS that
+    /// preserves area on the grid.
     pub fn resolve(&self, header: &RasterDataset) -> Result<Cutoff> {
         match self {
             Self::Cells(text) => Ok(Cutoff {
@@ -386,12 +391,10 @@ impl ThresholdSpec {
                 threshold_cell_area_sqft: None,
             }),
             &Self::SquareMiles(sqmi) => {
-                let crs = header.crs();
-                let wkt = crs.to_wkt().or_else(|| crs.wkt.clone()).unwrap_or_default();
-                let metres = cog::linear_unit_metres(&wkt).ok_or(
-                    "CRS_OR_UNITS_UNVERIFIED: --stream-area-sqmi needs a projected CRS with a linear unit",
-                )?;
-                let spacing = header.geo_transform()[1].abs() * (metres / 0.3048);
+                let transform = header.geo_transform();
+                let size = (header.raster.cols, header.raster.rows);
+                let metres = require_area_true(transform, size, &header.crs())?;
+                let spacing = transform[1].abs() * (metres / 0.3048);
                 let cell_area = spacing * spacing;
                 let cells = sqmi * cog::SQFT_PER_SQMI / cell_area;
                 let text = python_g17(cells);
@@ -569,11 +572,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let stages = Stages::default();
     let open = stages.begin("open");
     let dem = Raster::open(&request.dem)?;
-    let info = grid_info(&dem)?;
+    let info = area_grid_info(&dem)?;
     let cutoff = request.threshold.resolve(&dem.header)?;
     let crs = dem.header.crs();
-    let cell_area_sqft =
-        cog::cell_area_sqft(dem.header.geo_transform(), &crs).map_err(|e| e.to_string())?;
+    let cell_area_sqft = cog::cell_area_sqft(dem.header.geo_transform(), dem.dimensions(), &crs)?;
     let sqmi_per_cell = cog::sqmi_per_cell(cell_area_sqft);
     let dinf_units = if request.method == FlowMethod::Dinfinity {
         let wkt = crs.to_wkt().or_else(|| crs.wkt.clone()).unwrap_or_default();

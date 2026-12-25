@@ -76,6 +76,11 @@ registration, is an error and no output is written; C++ TauDEM would continue
 on 1 x 1 cells at the origin. See `rust/README.md` and
 `bench/results/external-georeferencing-2026-12.md`.
 
+`delineate`, `polygonize` and `pipeline --cog-dir` write areas in square miles.
+They need a projected CRS that preserves area where the DEM lies, such as State
+Plane, UTM or an equal-area CRS, and refuse others, such as Web Mercator. See
+[areas on a projected CRS](rust/README.md#areas-on-a-projected-crs).
+
 ```sh
 taudem-fast delineate -z dem.tif --out products --stream-area-sqmi 1 \
   --mode tiled --max-memory 2G --max-memory-hard 4G \

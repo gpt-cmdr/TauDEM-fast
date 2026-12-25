@@ -33,6 +33,7 @@ use terrio::formats::RasterDriver;
 use terrio::raster::RasterData;
 use terrio::{DataType, GeoTiffWriter, RasterDataset, RasterWriteOptions};
 
+use crate::areal_scale::{NotAreaTrue, require_area_true};
 use crate::tiling::{Error, Result, StoreOptions, Tier, TileCache, TileId, TileSpec, TileStore};
 use crate::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA};
 
@@ -140,17 +141,19 @@ pub fn sqmi_per_cell(cell_area_sqft: f64) -> f64 {
 /// The cell area in square feet as `delineate.py` computes it:
 /// `|a * e| * (metres_per_unit / 0.3048)²` from the geotransform
 /// (`[x0, a, b, y0, d, e]`) and the projected CRS's linear unit. Fails, as
-/// `delineate.py` does, for a CRS that is not projected or a grid that is
-/// rotated or not square.
-pub fn cell_area_sqft(geo_transform: [f64; 6], crs: &SpatialRef) -> Result<f64> {
+/// `delineate.py` does, for a CRS that is not projected or does not preserve
+/// area on the grid (`size` is its width and height in cells), and for a grid
+/// that is rotated or not square.
+pub fn cell_area_sqft(
+    geo_transform: [f64; 6],
+    size: (usize, usize),
+    crs: &SpatialRef,
+) -> std::result::Result<f64, NotAreaTrue> {
     let [_, a, b, _, d, e] = geo_transform;
-    let wkt = crs.to_wkt().or_else(|| crs.wkt.clone()).unwrap_or_default();
-    let metres = linear_unit_metres(&wkt).ok_or_else(|| {
-        Error::Invalid("CRS_OR_UNITS_UNVERIFIED: projected CRS with a linear unit required".into())
-    })?;
+    let metres = require_area_true(geo_transform, size, crs)?;
     if b != 0.0 || d != 0.0 || ((a.abs() - e.abs()).abs() > 1e-8 * a.abs().max(e.abs())) {
-        return Err(Error::Invalid(
-            "CRS_OR_UNITS_UNVERIFIED: square north-up grid required".into(),
+        return Err(NotAreaTrue::Unverified(
+            "square north-up grid required".into(),
         ));
     }
     let ft_per_unit = metres / 0.3048;

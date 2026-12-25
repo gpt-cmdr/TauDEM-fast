@@ -240,11 +240,11 @@ pub(crate) fn run(
     let read = |halo: HaloWindow, z: &mut [f32], _: Option<&mut [u8]>| dem.halo(&halo, z);
     let spec = plan.spec;
     let cutoff = context.cutoff.value;
+    let factor = context.sqmi_per_cell;
     let cog_request = CogRequest {
         dir: request.out.clone(),
-        cell_area_sqft: None,
+        sqmi_per_cell: factor,
     };
-    let factor = context.sqmi_per_cell;
 
     let (tw, th) = spec.tile_size();
     let area_perimeter_bytes = 16 * 2 * (tw + th) as u64 * spec.tile_count() as u64;

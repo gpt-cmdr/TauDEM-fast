@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Fix areas on a DEM whose projection does not preserve area. `delineate`,
+  `polygonize` and `pipeline --cog-dir` took a cell's planar area as its area on
+  the ground. In Web Mercator (EPSG:3857) their square miles were 1.3 times too
+  large at 29 degrees of latitude, 2.2 times at 48 and 5.6 times at 65, and
+  `delineate --stream-area-sqmi` started streams at an area too small by the
+  same factor. **Every release up to 0.1.2 does this.** The commands now measure
+  planar against ground area at the grid's corners, edge midpoints and centre,
+  and stop with `CRS_OR_UNITS_UNVERIFIED` where they differ by more than 2%.
+  Reproject such a DEM and run it again. State Plane, UTM and equal-area DEMs in
+  their areas of use were right, and their output is unchanged.
+- `areadinf`, `pipeline --dinf` and `streamnet` warn on stderr on such a DEM and
+  keep C++ TauDEM's planar values. `--geodesic-area` is refused there, and
+  `--cell-area-sqft` warns unless it is within 2% of the true area of each cell.
+- `pipeline --cog-dir` reports a CRS it cannot use before it computes or writes
+  anything. In memory it did so at the end, after writing other outputs.
+- In the library, `cog::cell_area_sqft` also takes the grid's size and returns
+  `areal_scale::NotAreaTrue`; `areal_scale::require_area_true` is the check.
 - terrio moves to the CLB fork's `main` at `2e4bfa30` (still `0.15.0`; adds
   opengeos/terrio main `24ced228` and a geometry-validation fix). No source
   change and no dependency change besides terrio and terrio-crs themselves.
@@ -42,7 +59,8 @@
   code stays 0.
 - Add `--geodesic-area` to those commands: areas come from each cell's true size
   on the WGS84 ellipsoid, in memory and tiled. It changes nothing on a projected
-  CRS. It is not a TauDEM result. See [TauDEM behavior](docs/upstream-behavior.md).
+  CRS that preserves area. It is not a TauDEM result. See
+  [TauDEM behavior](docs/upstream-behavior.md).
 - Fix a hang with growing memory in `delineate` and `pipeline --cog-dir` when the
   CRS's WKT closes a bracket with the other kind, as in `PROJCS["x",)]`. Such
   WKT now counts as unreadable. Bound CRSs and the `PROJECTEDCRS` keyword are

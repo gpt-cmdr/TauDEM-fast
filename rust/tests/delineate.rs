@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `taudem-fast delineate`: its products are the same bytes in memory and
 //! tiled (several tile sizes, checked and `-nc`), equal the separate
-//! commands' native rasters.
+//! commands' native rasters, and need a CRS that preserves area.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,16 +60,20 @@ fn dem() -> Vec<f32> {
 }
 
 fn write_dem(dir: &Path) -> PathBuf {
+    write_dem_at(dir, 26915, 500_000.0, 4_000_000.0)
+}
+
+fn write_dem_at(dir: &Path, epsg: u32, x_min: f64, y_min: f64) -> PathBuf {
     let raster = Raster::new(RasterConfig {
         cols: WIDTH,
         rows: HEIGHT,
         bands: 1,
-        x_min: 500_000.0,
-        y_min: 4_000_000.0,
+        x_min,
+        y_min,
         cell_size: 10.0,
         nodata: f64::from(DEM_NODATA),
         data_type: DataType::F32,
-        crs: CrsInfo::from_epsg(26915),
+        crs: CrsInfo::from_epsg(epsg),
         ..Default::default()
     });
     let path = dir.join("dem.tif");
@@ -362,6 +366,55 @@ fn stream_area_converts_like_fim_commander() {
         ],
     );
     assert!(!both.status.success());
+}
+
+/// Web Mercator gives 2.2 times the area at 47.6 N, and would move every stream
+/// threshold in square miles. `edge-qa` only counts cells, so it still runs.
+#[test]
+fn web_mercator_is_refused_where_areas_are_written() {
+    let refused = |dir: &Path, args: &str| {
+        let output = run(dir, &args.split_whitespace().collect::<Vec<_>>());
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args} succeeded");
+        assert!(
+            message.contains(
+                "CRS_OR_UNITS_UNVERIFIED: 'WGS 84 / Pseudo-Mercator' does not preserve area here"
+            ),
+            "{args}: {message}"
+        );
+    };
+    let utm = directory("delineate_utm");
+    write_dem(&utm);
+    let dir = directory("delineate_web_mercator");
+    write_dem_at(&dir, 3857, -13_614_000.0, 6_041_000.0);
+    for args in [
+        "--thresh 300",
+        "--thresh 300 --mode tiled --tile-size 100",
+        "--stream-area-sqmi 0.03",
+        "--thresh 300 --flow-direction-method dinfinity",
+    ] {
+        refused(&dir, &format!("delineate -z dem.tif --out out {args}"));
+        assert!(!dir.join("out").exists(), "{args}");
+    }
+
+    for dir in [&dir, &utm] {
+        for args in [
+            "pipeline -z dem.tif -fel fel.tif -p p.tif -ad8 ad8.tif -src src.tif -thresh 300",
+            "streamnet -fel fel.tif -p p.tif -ad8 ad8.tif -src src.tif -ord ord.tif \
+             -tree tree.dat -coord coord.dat -net net.shp -w w.tif",
+            "edge-qa -fel fel.tif -checked ad8.tif -qa edge.json",
+        ] {
+            ok(dir, &args.split_whitespace().collect::<Vec<_>>());
+        }
+    }
+    let edge = |dir: &Path| std::fs::read_to_string(dir.join("edge.json")).unwrap();
+    assert!(edge(&utm).contains("contaminated"), "{}", edge(&utm));
+    assert_eq!(edge(&dir), edge(&utm));
+
+    let polygonize = "polygonize -w w.tif -fel fel.tif -checked ad8.tif -net net.shp -o polygons";
+    refused(&dir, polygonize);
+    assert!(!dir.join("polygons/subcatchments.geoparquet").exists());
+    ok(&utm, &polygonize.split_whitespace().collect::<Vec<_>>());
 }
 
 #[test]

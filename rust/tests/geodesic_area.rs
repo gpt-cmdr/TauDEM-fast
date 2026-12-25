@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `areadinf` and `streamnet` on geographic grids: the default warns and keeps
-//! TauDEM's areas, `--geodesic-area` gives each cell its true WGS84 area.
+//! TauDEM's areas, `--geodesic-area` gives each cell its true WGS84 area. On a
+//! projected grid that does not preserve area the default warns too, and what
+//! needs true areas is refused.
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -52,6 +54,26 @@ fn geographic(span: f64) -> Frame {
         skew: 0.0,
     }
 }
+
+/// 10 m cells of a projected CRS that preserves area where they lie.
+const UTM: Frame = Frame {
+    epsg: Some(32615),
+    width: 20,
+    height: 100,
+    west: 500_000.0,
+    north: 4_000_000.0,
+    dx: 10.0,
+    dy: 10.0,
+    skew: 0.0,
+};
+
+/// The same cells at 47.6 N in Web Mercator, which gives 2.2 times the area.
+const WEB_MERCATOR: Frame = Frame {
+    epsg: Some(3857),
+    west: -13_614_000.0,
+    north: 6_051_000.0,
+    ..UTM
+};
 
 impl Frame {
     fn write<T: RasterElement>(&self, path: PathBuf, data_type: DataType, nodata: f64, data: &[T]) {
@@ -342,19 +364,13 @@ fn streamnet_refuses_other_areas() {
     refused(&dir, &format!("{STREAM} --geodesic-area"), reason);
 }
 
-/// On a projected CRS the option changes nothing and nothing warns.
+/// On a projected CRS that preserves area the option changes nothing and
+/// nothing warns.
 #[test]
 fn projected_grids_are_unchanged() {
     let dir = directory("geodesic-projected");
     for dy in [10.0, 14.0] {
-        let frame = Frame {
-            epsg: Some(32615),
-            west: 500_000.0,
-            north: 4_000_000.0,
-            dx: 10.0,
-            dy,
-            ..geographic(1.0)
-        };
+        let frame = Frame { dy, ..UTM };
         let angles: Vec<f32> = (0..frame.cells())
             .map(|i| 4.2 + ((i * 7919) % 100) as f32 * 0.02)
             .collect();
@@ -382,6 +398,62 @@ fn projected_grids_are_unchanged() {
         };
         assert!(outputs(STREAM) == outputs(&format!("{STREAM} --geodesic-area")));
     }
+}
+
+/// Elsewhere the default still writes TauDEM's planar areas, with a warning,
+/// and `--geodesic-area` does not pass them off as true ones.
+#[test]
+fn projected_grids_that_distort_area() {
+    let warns = |message: &str| {
+        assert_eq!(message.lines().count(), 1, "{message}");
+        for text in [
+            "warning: 'WGS 84 / Pseudo-Mercator' does not preserve area here",
+            "planar area is 2.2028 to 2.2033 times ground area",
+            "As in C++ TauDEM",
+        ] {
+            assert!(message.contains(text), "{message}");
+        }
+    };
+    let reason = "--geodesic-area: CRS_OR_UNITS_UNVERIFIED: 'WGS 84 / Pseudo-Mercator' \
+                  does not preserve area here";
+    let (dir, utm) = (
+        directory("distorted-web-mercator"),
+        directory("distorted-utm"),
+    );
+    let dem: Vec<f32> = (0..UTM.cells()).map(|i| 5000.0 - i as f32).collect();
+    for (frame, dir) in [(WEB_MERCATOR, &dir), (UTM, &utm)] {
+        frame.angles(dir, &vec![SOUTH; frame.cells()]);
+        frame.write(dir.join("dem.tif"), DataType::F32, -9999.0, &dem);
+        stream_inputs(frame, dir);
+    }
+    let sca = "-ang ang.tif -sca sca.tif";
+    for args in [
+        format!("areadinf {sca} -nc {}", MODES[0]),
+        format!("areadinf {sca} -nc {}", MODES[1]),
+        "pipeline --dinf -z dem.tif -sca sca.tif".into(),
+    ] {
+        warns(&ok(&dir, &args));
+        assert_eq!(ok(&utm, &args), "");
+        let areas = bits(&read(dir.join("sca.tif")));
+        assert_eq!(areas, bits(&read(utm.join("sca.tif"))), "{args}");
+        std::fs::remove_file(dir.join("sca.tif")).unwrap();
+        refused(&dir, &format!("{args} --geodesic-area"), reason);
+        assert!(!dir.join("sca.tif").exists(), "{args}");
+    }
+    // Without a planar area there is nothing to warn about.
+    for args in [
+        format!("areadinf {sca} -wg ad8.tif"),
+        "pipeline --dinf -z dem.tif -ang ang.tif".into(),
+        "pipeline -z dem.tif -ad8 d8.tif".into(),
+    ] {
+        assert_eq!(ok(&dir, &args), "", "{args}");
+    }
+
+    warns(&ok(&dir, STREAM));
+    assert_eq!(ok(&utm, STREAM), "");
+    let areas = |frame, dir| stream_points(frame, dir).into_iter().map(|p| p.2);
+    assert!(areas(WEB_MERCATOR, &dir).eq(areas(UTM, &utm)));
+    refused(&dir, &format!("{STREAM} --geodesic-area"), reason);
 }
 
 #[test]
@@ -514,23 +586,47 @@ fn unusable_requests_are_refused() {
 #[test]
 fn pipeline_warns_about_one_cell_area() {
     let dir = directory("geodesic-cell-area-sqft");
-    let projected = Frame {
-        epsg: Some(32615),
-        west: 500_000.0,
-        north: 4_000_000.0,
-        dx: 10.0,
-        dy: 10.0,
-        ..geographic(1.0)
-    };
-    for (frame, warns) in [(geographic(1.0), true), (projected, false)] {
+    let distorted = "warning: 'WGS 84 / Pseudo-Mercator' does not preserve area here: \
+                     flow_accumulation_sqmi gives every cell --cell-area-sqft 1000, but true \
+                     cell areas on this grid are 488.5";
+    for (frame, area, warning) in [
+        (geographic(1.0), 1000, Some("warning: geographic CRS")),
+        (UTM, 1000, None),
+        (WEB_MERCATOR, 1000, Some(distorted)),
+        // 1076.4 square feet of plane, 2.2 times the ground.
+        (WEB_MERCATOR, 489, None),
+    ] {
         let dem: Vec<f32> = (0..frame.cells()).map(|i| 5000.0 - i as f32).collect();
         frame.write(dir.join("dem.tif"), DataType::F32, -9999.0, &dem);
         for mode in MODES {
-            let args = format!("pipeline -z dem.tif --cog-dir cog --cell-area-sqft 1000 {mode}");
+            let args = format!("pipeline -z dem.tif --cog-dir cog --cell-area-sqft {area} {mode}");
             let message = ok(&dir, &args);
+            let warns = warning.is_some();
             assert_eq!(message.contains("--cell-area-sqft"), warns, "{message}");
             assert_eq!(message.lines().count(), usize::from(warns), "{message}");
-            assert!(!warns || message.contains("warning: geographic CRS"));
+            assert!(message.contains(warning.unwrap_or("")), "{message}");
         }
+    }
+}
+
+/// No single cell area is right on a distorted grid, so the error does not ask
+/// for one, and it comes before any output.
+#[test]
+fn pipeline_refuses_square_miles_on_a_distorted_grid() {
+    let dir = directory("distorted-cog-dir");
+    WEB_MERCATOR.write(
+        dir.join("dem.tif"),
+        DataType::F32,
+        -9999.0,
+        &vec![1.0f32; WEB_MERCATOR.cells()],
+    );
+    for mode in MODES {
+        let args = format!("pipeline -z dem.tif -fel fel.tif --cog-dir cog {mode}");
+        let output = run(&dir, &args);
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{mode}");
+        assert!(message.contains("does not preserve area here"), "{message}");
+        assert!(!message.contains("--cell-area-sqft"), "{message}");
+        assert!(!dir.join("cog").exists() && !dir.join("fel.tif").exists());
     }
 }
