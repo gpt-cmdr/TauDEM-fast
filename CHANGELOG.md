@@ -7,11 +7,13 @@
   the ground. In Web Mercator (EPSG:3857) their square miles were 1.3 times too
   large at 29 degrees of latitude, 2.2 times at 48 and 5.6 times at 65, and
   `delineate --stream-area-sqmi` started streams at an area too small by the
-  same factor. **Every release up to 0.1.2 does this.** The commands now measure
-  planar against ground area at the grid's corners, edge midpoints and centre,
-  and stop with `CRS_OR_UNITS_UNVERIFIED` where they differ by more than 2%.
-  Reproject such a DEM and run it again. State Plane, UTM and equal-area DEMs in
-  their areas of use were right, and their output is unchanged.
+  same factor. **Every release up to 0.1.2 does this (0.1.0, 0.1.1 and 0.1.2).**
+  The commands now measure planar against ground area at the grid's corners, edge
+  midpoints and centre, and stop with `CRS_OR_UNITS_UNVERIFIED` where they differ
+  by more than 2%. If you used one of those releases on such a DEM, reproject the
+  DEM and run it again. State Plane, UTM and equal-area DEMs in their areas of use
+  were right, and their output is unchanged. `docs/upstream-behavior.md` names
+  other projections that are affected.
 - `areadinf`, `pipeline --dinf` and `streamnet` warn on stderr on such a DEM and
   keep C++ TauDEM's planar values. `--geodesic-area` is refused there.
 - `pipeline --cell-area-sqft` is still used as given. It warns on a geographic
