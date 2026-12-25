@@ -15,14 +15,17 @@
   were right, and their output is unchanged. `docs/upstream-behavior.md` names
   other projections that are affected.
 - `areadinf`, `pipeline --dinf` and `streamnet` warn on stderr on such a DEM and
-  keep C++ TauDEM's planar values. `--geodesic-area` is refused there.
+  keep C++ TauDEM's planar values. `--geodesic-area` is refused there. Runs that
+  write no area from the cell size are not checked and print nothing: `-wg`,
+  whose weights replace the cell size, and `pipeline --dinf` without `-sca` or
+  `--sca-nc`.
 - `pipeline --cell-area-sqft` is still used as given. It warns on a geographic
   DEM, and on a DEM that fails the check above if the given area is more than 2%
   off the true area of any cell. On every other DEM any value is used without a
   message, also one that is not the area of the DEM's cells.
-- `pipeline --cog-dir` and `pipeline --dinf --geodesic-area` report a CRS they
-  cannot use before they compute or write anything. In memory `--cog-dir` did so
-  at the end, after writing other outputs.
+- `pipeline --cog-dir`, and `pipeline --dinf --geodesic-area` with `-sca` or
+  `--sca-nc`, report a CRS they cannot use before they compute or write anything.
+  In memory `--cog-dir` did so at the end, after writing other outputs.
 - In the library, `cog::checked_cell_area_sqft` gives the cell area after this
   check, and `areal_scale::require_area_true` is the check. `cog::cell_area_sqft`
   is unchanged but deprecated: it gives the area on the map.

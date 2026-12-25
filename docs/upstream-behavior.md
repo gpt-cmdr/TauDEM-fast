@@ -103,7 +103,9 @@ too.
 
 C++ gives no message. taudem-fast writes the same values, and `areadinf`,
 `pipeline --dinf` and `streamnet` print a warning on stderr where planar and
-ground area differ by more than 2%. What has no C++ counterpart stops with an
+ground area differ by more than 2%. A run that writes no area from the cell size
+is not checked and prints nothing, such as `areadinf -wg`, whose weights replace
+the cell size. What has no C++ counterpart stops with an
 error there instead: `delineate`, `polygonize`, `--geodesic-area`, and
 `pipeline --cog-dir` without `--cell-area-sqft`.
 
