@@ -220,14 +220,6 @@ pub fn run(
         plan.reserve_bytes += bands;
         plan.writer_bytes += cog_bytes;
     }
-    let sqmi_per_cell = match cog {
-        Some(request) => Some(cog::sqmi_per_cell(match request.cell_area_sqft {
-            Some(area) => area,
-            None => cog::cell_area_sqft(raster.header.geo_transform(), &raster.header.crs())
-                .map_err(|error| format!("--cog-dir: {error}; give --cell-area-sqft"))?,
-        })),
-        None => None,
-    };
     report_plan(&plan);
     let mut options = PipelineOptions {
         nodata: raster.nodata(),
@@ -325,7 +317,8 @@ pub fn run(
             if let Some(sink) = &ad8_sink {
                 sink.submit_region(rect, data)?;
             }
-            if let (Some(cogs), Some(factor)) = (&cogs, sqmi_per_cell) {
+            if let (Some(cogs), Some(request)) = (&cogs, cog) {
+                let factor = request.sqmi_per_cell;
                 cogs.area
                     .submit_map(id, data, |area| cog::accumulation_value(area, factor))?;
             }

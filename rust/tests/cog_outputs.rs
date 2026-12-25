@@ -267,4 +267,5 @@ fn cog_dir_needs_a_cell_area_without_a_projected_crs() {
     assert!(!result.status.success());
     let message = String::from_utf8_lossy(&result.stderr);
     assert!(message.contains("--cell-area-sqft"), "{message}");
+    assert!(!dir.join("out").exists(), "refused before any output");
 }

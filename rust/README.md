@@ -158,11 +158,42 @@ the datum, summed in Float64:
   `-ad8` nodata cell on a stream keeps its negative value. Expect 12 more bytes
   of memory per cell.
 
-The other outputs do not change. On a projected CRS the option changes nothing.
-It needs a north-up grid with no cell edge past a pole. It refuses a raster
-without a CRS, a geographic CRS not in degrees, any other CRS that is not
-projected (geocentric, rotated pole, vertical, engineering), and
-`areadinf -wg`, whose weights replace the cell size.
+The other outputs do not change. On a projected CRS that preserves area (next
+section) the option changes nothing. It needs a north-up grid with no cell edge
+past a pole. It refuses a raster without a CRS, a geographic CRS not in degrees,
+a projected CRS that does not preserve area, any other CRS that is not projected
+(geocentric, rotated pole, vertical, engineering), and `areadinf -wg`, whose
+weights replace the cell size.
+
+## Areas on a projected CRS
+
+Every area on a projected CRS is planar: `|dx * dy|` in the CRS's unit. That is
+the area on the ground in State Plane and UTM zones (within 1% in their areas of
+use) and in equal-area CRSs, but not in Web Mercator, where it is 2.2 times the
+true area at 48 degrees of latitude.
+
+taudem-fast measures the ratio of planar to ground area on the CRS's own
+ellipsoid at nine points of the grid: its corners, edge midpoints and centre. If
+any of them is more than 2% off:
+
+- `delineate`, `polygonize`, `--geodesic-area` and `pipeline --cog-dir` without
+  `--cell-area-sqft` stop with `CRS_OR_UNITS_UNVERIFIED` and give the ratio.
+- `areadinf`, `pipeline --dinf` and `streamnet` write C++ TauDEM's planar areas
+  and print a warning on stderr; the exit code stays 0.
+- `pipeline --cell-area-sqft` prints a warning if the given area is more than 2%
+  off the true area of any of the cells.
+
+`--cell-area-sqft` is always used as given. A geographic DEM gives a warning too.
+On a DEM that passes the check, or that cannot be checked (no CRS, a local one,
+coordinates outside the projection), any value is used without a message.
+
+The projection's name does not matter. Web Mercator passes up to about 6.6
+degrees from the equator. A Mercator whose latitude of true scale is at the site
+passes too, and a State Plane zone used far outside its state does not. A
+projection that taudem-fast cannot evaluate counts as unverified. That affects a
+few rare projection methods when the DEM has WKT without an EPSG code; assign the
+code to the DEM. `edge-qa` and `aread8` count cells and accept any CRS that they
+did before.
 
 ## Distance down to the stream and HAND
 
@@ -267,7 +298,8 @@ the checked area is nodata, 0 elsewhere on the DEM). Nodata is -9999 in
 all four. The square miles per cell are `|a * e| * (metres per unit /
 0.3048)^2 / 5280^2` from the geotransform and the projected CRS's linear
 unit, as `delineate.py` computes them; `--cell-area-sqft` overrides the
-cell area. The area is multiplied in double precision and rounded once to
+cell area, and is needed when the DEM has no projected CRS. The area is
+multiplied in double precision and rounded once to
 Float32, as NumPy computes `accumulation_sqmi` on a masked array.
 
 The files follow GDAL's COG defaults, which rasterio's `driver="COG"`

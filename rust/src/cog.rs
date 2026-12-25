@@ -33,6 +33,7 @@ use terrio::formats::RasterDriver;
 use terrio::raster::RasterData;
 use terrio::{DataType, GeoTiffWriter, RasterDataset, RasterWriteOptions};
 
+use crate::areal_scale::{NotAreaTrue, require_area_true};
 use crate::tiling::{Error, Result, StoreOptions, Tier, TileCache, TileId, TileSpec, TileStore};
 use crate::{DIRECTION_NODATA, FEL_NODATA, SCALAR_NODATA};
 
@@ -137,11 +138,16 @@ pub fn sqmi_per_cell(cell_area_sqft: f64) -> f64 {
     cell_area_sqft / SQFT_PER_SQMI
 }
 
-/// The cell area in square feet as `delineate.py` computes it:
+/// The area of a cell on the map in square feet:
 /// `|a * e| * (metres_per_unit / 0.3048)²` from the geotransform
-/// (`[x0, a, b, y0, d, e]`) and the projected CRS's linear unit. Fails, as
-/// `delineate.py` does, for a CRS that is not projected or a grid that is
-/// rotated or not square.
+/// (`[x0, a, b, y0, d, e]`) and the projected CRS's linear unit. It is the area
+/// on the ground only where the CRS preserves area. That depends on the extent
+/// of the grid, which this function does not get. Fails for a CRS that is not
+/// projected or a grid that is rotated or not square.
+#[deprecated(
+    since = "0.1.3",
+    note = "an area on the map; use `checked_cell_area_sqft` for areas on the ground"
+)]
 pub fn cell_area_sqft(geo_transform: [f64; 6], crs: &SpatialRef) -> Result<f64> {
     let [_, a, b, _, d, e] = geo_transform;
     let wkt = crs.to_wkt().or_else(|| crs.wkt.clone()).unwrap_or_default();
@@ -151,6 +157,28 @@ pub fn cell_area_sqft(geo_transform: [f64; 6], crs: &SpatialRef) -> Result<f64> 
     if b != 0.0 || d != 0.0 || ((a.abs() - e.abs()).abs() > 1e-8 * a.abs().max(e.abs())) {
         return Err(Error::Invalid(
             "CRS_OR_UNITS_UNVERIFIED: square north-up grid required".into(),
+        ));
+    }
+    let ft_per_unit = metres / 0.3048;
+    Ok((a * e).abs() * (ft_per_unit * ft_per_unit))
+}
+
+/// The cell area on the ground in square feet, as `delineate.py` computes it:
+/// `|a * e| * (metres_per_unit / 0.3048)²` from the geotransform
+/// (`[x0, a, b, y0, d, e]`) and the projected CRS's linear unit. Fails for a CRS
+/// that is not projected or does not preserve area on the grid (`size` is its
+/// width and height in cells; see [`require_area_true`]), and for a grid that is
+/// rotated or not square.
+pub fn checked_cell_area_sqft(
+    geo_transform: [f64; 6],
+    size: (usize, usize),
+    crs: &SpatialRef,
+) -> std::result::Result<f64, NotAreaTrue> {
+    let [_, a, b, _, d, e] = geo_transform;
+    let metres = require_area_true(geo_transform, size, crs)?;
+    if b != 0.0 || d != 0.0 || ((a.abs() - e.abs()).abs() > 1e-8 * a.abs().max(e.abs())) {
+        return Err(NotAreaTrue::Unverified(
+            "square north-up grid required".into(),
         ));
     }
     let ft_per_unit = metres / 0.3048;
@@ -1100,6 +1128,35 @@ mod tests {
             None
         );
         assert_eq!(linear_unit_metres("not wkt"), None);
+    }
+
+    #[test]
+    fn checked_cell_area_needs_a_grid_that_preserves_area() {
+        let area = |epsg, transform| {
+            let crs = SpatialRef::from_epsg(epsg).unwrap();
+            checked_cell_area_sqft(transform, (72, 80), &crs)
+        };
+        let ten_metres = |west, north| [west, 10.0, 0.0, north, 0.0, -10.0];
+        for (epsg, transform) in [
+            (32616, ten_metres(500_000.0, 3_900_000.0)),
+            // Web Mercator is within 1% on the equator.
+            (3857, ten_metres(-9_684_795.699, 400.0)),
+        ] {
+            assert_eq!(area(epsg, transform), Ok(1_076.391_041_670_972), "{epsg}");
+        }
+        let distorted = area(3857, ten_metres(-9_684_795.699, 4_163_881.144));
+        assert!(
+            matches!(distorted, Err(NotAreaTrue::Distorted { low, .. }) if low > 1.49),
+            "{distorted:?}"
+        );
+        for (epsg, transform) in [
+            (4326, [-87.0, 0.001, 0.0, 35.0, 0.0, -0.001]),
+            (32616, [500_000.0, 10.0, 0.0, 3_900_000.0, 0.0, -20.0]),
+            (32616, [500_000.0, 8.0, 6.0, 3_900_000.0, 6.0, -8.0]),
+        ] {
+            let error = area(epsg, transform).unwrap_err();
+            assert!(matches!(error, NotAreaTrue::Unverified(_)), "{error}");
+        }
     }
 
     #[test]

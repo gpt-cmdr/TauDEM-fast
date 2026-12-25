@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::{error::Error, path::Path};
 
 use crate::georef::external_geo_transform;
+use taudem_fast::areal_scale::{NotAreaTrue, TOLERANCE, require_area_true};
+use taudem_fast::cog;
 use taudem_fast::geodesic::{in_degrees, row_cells};
 use taudem_fast::pitremove_tiled::SolvedPitRemove;
 use taudem_fast::tiling::{self, AsyncTileWriter, HaloWindow, Rect, TileSpec};
@@ -16,14 +18,13 @@ use terrio::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// `--cog-dir` and `--cell-area-sqft`: where `pipeline` writes the four
-/// COG products of [`taudem_fast::cog`], and the cell area that converts
-/// areas to square miles (by default from the geotransform and the CRS's
-/// linear unit).
+/// `--cog-dir`: where `pipeline` writes the four COG products of
+/// [`taudem_fast::cog`], and the factor that converts areas in cells to square
+/// miles (from [`Raster::cell_area_sqft`]).
 #[derive(Clone, Debug)]
 pub struct CogRequest {
     pub dir: std::path::PathBuf,
-    pub cell_area_sqft: Option<f64>,
+    pub sqmi_per_cell: f64,
 }
 
 pub const P_NODATA: i16 = i16::MIN;
@@ -142,27 +143,84 @@ impl Raster {
         (A * cos * dx, dy)
     }
 
+    /// The cell area in square feet for areas in square miles: `given`
+    /// (`--cell-area-sqft`) as it is, else that of the geotransform and the CRS.
+    /// Warns about `given` on a geographic grid, and on a grid that does not
+    /// preserve area if it is not the true area of every cell.
+    pub fn cell_area_sqft(&self, given: Option<f64>) -> Result<f64> {
+        let (transform, crs) = (self.geo_transform, self.header.crs());
+        let computed = cog::checked_cell_area_sqft(transform, self.dimensions(), &crs);
+        let Some(given) = given else {
+            return computed.map_err(|error| {
+                // No single area is right where the CRS does not preserve area.
+                let advice = match error {
+                    NotAreaTrue::Unverified(_) => "; give --cell-area-sqft",
+                    NotAreaTrue::Distorted { .. } => "",
+                };
+                format!("--cog-dir: {error}{advice}").into()
+            });
+        };
+        if crs.is_geographic() {
+            eprintln!(
+                "taudem-fast: warning: geographic CRS: flow_accumulation_sqmi gives every cell \
+                 the same --cell-area-sqft, but true cell areas change with latitude. Use a \
+                 projected DEM."
+            );
+        } else if let Err(NotAreaTrue::Distorted {
+            crs,
+            unit,
+            low,
+            high,
+        }) = computed
+        {
+            let [_, dx, skew_x, _, skew_y, dy] = transform;
+            let planar = (dx * dy - skew_x * skew_y).abs() * (unit / 0.3048).powi(2);
+            let (least, most) = (planar / high, planar / low);
+            let differs = |area: f64| (given / area - 1.0).abs() > TOLERANCE;
+            if differs(least) || differs(most) {
+                eprintln!(
+                    "taudem-fast: warning: '{crs}' does not preserve area here: \
+                     flow_accumulation_sqmi gives every cell --cell-area-sqft {given}, but true \
+                     cell areas on this grid are {least:.3} to {most:.3} square feet. Use a DEM \
+                     in a State Plane, UTM or equal-area CRS."
+                );
+            }
+        }
+        Ok(given)
+    }
+
     /// The true cell width and height of every row in metres when `geodesic`
     /// (`--geodesic-area`) and the CRS is geographic. `None` selects TauDEM's
-    /// cell sizes; on a geographic CRS this prints `warning`, which gets
-    /// TauDEM's size of every row.
+    /// cell sizes. On a geographic CRS this prints `warning`, which gets
+    /// TauDEM's size of every row. A projected CRS that does not preserve area
+    /// is an error with `geodesic` and a warning without.
     pub fn area_cells(
         &self,
         geodesic: bool,
         warning: impl FnOnce(&[(f64, f64)]) -> String,
     ) -> Result<Option<Vec<(f64, f64)>>> {
         let crs = self.input.crs();
+        let planar = || require_area_true(self.geo_transform, self.dimensions(), &crs);
         if !geodesic {
             if crs.is_geographic() {
                 eprintln!("taudem-fast: warning: {}", warning(&self.spacing()?));
+            } else if in_degrees(&crs) == Ok(false)
+                && let Err(error) = planar()
+            {
+                eprintln!(
+                    "taudem-fast: warning: {}. As in C++ TauDEM, the areas written are planar.",
+                    error.reason()
+                );
             }
             return Ok(None);
         }
         in_degrees(&crs)
             .and_then(|degrees| {
-                degrees
-                    .then(|| row_cells(self.geo_transform, self.input.height()))
-                    .transpose()
+                if degrees {
+                    row_cells(self.geo_transform, self.input.height()).map(Some)
+                } else {
+                    planar().map(|_| None).map_err(|error| error.to_string())
+                }
             })
             .map_err(|error| format!("--geodesic-area: {error}").into())
     }

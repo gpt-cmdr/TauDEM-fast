@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Fix areas on a DEM whose projection does not preserve area. `delineate`,
+  `polygonize` and `pipeline --cog-dir` took a cell's planar area as its area on
+  the ground. In Web Mercator (EPSG:3857) their square miles were 1.3 times too
+  large at 29 degrees of latitude, 2.2 times at 48 and 5.6 times at 65, and
+  `delineate --stream-area-sqmi` started streams at an area too small by the
+  same factor. **Every release up to 0.1.2 does this (0.1.0, 0.1.1 and 0.1.2).**
+  The commands now measure planar against ground area at the grid's corners, edge
+  midpoints and centre, and stop with `CRS_OR_UNITS_UNVERIFIED` where they differ
+  by more than 2%. If you used one of those releases on such a DEM, reproject the
+  DEM and run it again. State Plane, UTM and equal-area DEMs in their areas of use
+  were right, and their output is unchanged. `docs/upstream-behavior.md` names
+  other projections that are affected.
+- `areadinf`, `pipeline --dinf` and `streamnet` warn on stderr on such a DEM and
+  keep C++ TauDEM's planar values. `--geodesic-area` is refused there. Runs that
+  write no area from the cell size are not checked and print nothing: `-wg`,
+  whose weights replace the cell size, and `pipeline --dinf` without `-sca` or
+  `--sca-nc`.
+- `pipeline --cell-area-sqft` is still used as given. It warns on a geographic
+  DEM, and on a DEM that fails the check above if the given area is more than 2%
+  off the true area of any cell. On every other DEM any value is used without a
+  message, also one that is not the area of the DEM's cells.
+- `pipeline --cog-dir`, and `pipeline --dinf --geodesic-area` with `-sca` or
+  `--sca-nc`, report a CRS they cannot use before they compute or write anything.
+  In memory `--cog-dir` did so at the end, after writing other outputs.
+- In the library, `cog::checked_cell_area_sqft` gives the cell area after this
+  check, and `areal_scale::require_area_true` is the check. `cog::cell_area_sqft`
+  is unchanged but deprecated: it gives the area on the map.
 - terrio moves to the CLB fork's `main` at `2e4bfa30` (still `0.15.0`; adds
   opengeos/terrio main `24ced228` and a geometry-validation fix). No source
   change and no dependency change besides terrio and terrio-crs themselves.
@@ -42,7 +69,8 @@
   code stays 0.
 - Add `--geodesic-area` to those commands: areas come from each cell's true size
   on the WGS84 ellipsoid, in memory and tiled. It changes nothing on a projected
-  CRS. It is not a TauDEM result. See [TauDEM behavior](docs/upstream-behavior.md).
+  CRS that preserves area. It is not a TauDEM result. See
+  [TauDEM behavior](docs/upstream-behavior.md).
 - Fix a hang with growing memory in `delineate` and `pipeline --cog-dir` when the
   CRS's WKT closes a bracket with the other kind, as in `PROJCS["x",)]`. Such
   WKT now counts as unreadable. Bound CRSs and the `PROJECTEDCRS` keyword are

@@ -7,6 +7,7 @@ mod area;
 pub mod area_tiled;
 mod areadinf;
 pub mod areadinf_tiled;
+pub mod areal_scale;
 pub mod cog;
 mod cycle;
 mod d8;

@@ -13,6 +13,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use taudem_fast::aoi::{AoiMask, MapPolygon};
+use taudem_fast::areal_scale::require_area_true;
 use taudem_fast::polygonize::{self, BACKGROUND, Catchment, LabelRows};
 use taudem_fast::tiling::Rect;
 use terrio::arrow::arrow_array::{
@@ -41,8 +42,10 @@ polygonize writes DIR/subcatchments.geoparquet, DIR/streams.geoparquet,
 DIR/outlets.geoparquet and DIR/qa.json as fim-commander's
 write_delineation_artifacts writes them: catchments are the 4-connected
 regions of each label among valid DEM cells, dissolved by label; edge
-contamination is valid DEM where CHECKED_AREA is nodata. edge-qa writes only
-the coverage metrics of delineation_edge_qa. Area-of-interest polygons
+contamination is valid DEM where CHECKED_AREA is nodata. Catchment areas need
+a projected CRS whose planar areas are within 2% of the area on the ground.
+edge-qa writes only the coverage metrics of delineation_edge_qa, which have no
+areas, so any projected CRS will do. Area-of-interest polygons
 (GeoParquet, GeoJSON or shapefile) must already be in the DEM's CRS; cells
 they touch count (all_touched).";
 
@@ -377,6 +380,14 @@ pub(crate) fn grid_info(fel: &Raster) -> Result<GridInfo> {
         crs,
         ft_per_unit: metres_per_unit / 0.3048,
     })
+}
+
+/// [`grid_info`] for products that hold areas: the CRS must also preserve area
+/// on the grid. `edge-qa` counts cells and does not need that.
+pub(crate) fn area_grid_info(fel: &Raster) -> Result<GridInfo> {
+    let grid = grid_info(fel)?;
+    require_area_true(grid.gt, (grid.width, grid.height), &grid.crs)?;
+    Ok(grid)
 }
 
 fn check_grid(grid: &GridInfo, raster: &Raster, name: &str) -> Result<()> {
@@ -1009,7 +1020,7 @@ pub fn run_polygonize(args: &[String]) -> Result<()> {
     std::fs::create_dir_all(directory)?;
 
     let mut fel = Raster::open(fel_path)?;
-    let grid = grid_info(&fel)?;
+    let grid = area_grid_info(&fel)?;
     let mut labels = Raster::open(labels_path)?;
     let mut checked = Raster::open(checked_path)?;
     check_grid(&grid, &labels, "catchment_labels")?;
