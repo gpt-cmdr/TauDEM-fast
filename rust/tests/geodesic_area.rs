@@ -456,6 +456,83 @@ fn projected_grids_that_distort_area() {
     refused(&dir, &format!("{STREAM} --geodesic-area"), reason);
 }
 
+/// Every file in `dir` with its bytes.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+        .collect();
+    files.sort();
+    files
+}
+
+/// `pipeline --dinf` refuses an area before its first output: an empty folder
+/// stays empty, and no part of an earlier result is replaced.
+#[test]
+fn pipeline_refuses_an_area_before_it_writes() {
+    let outputs = "-fel fel.tif -slp slp.tif -ang ang.tif";
+    let past_a_pole = Frame {
+        north: 90.004,
+        ..geographic(1.0)
+    };
+    for (frame, reason) in [
+        (WEB_MERCATOR, "does not preserve area here"),
+        (Frame { epsg: None, ..UTM }, "projected CRS is required"),
+        (past_a_pole, "past a pole"),
+    ] {
+        for area in [
+            "-sca sca.tif",
+            "-sca sca.tif -nc",
+            "--sca-nc nc.tif",
+            "-sca sca.tif --sca-nc nc.tif",
+        ] {
+            let dir = directory("dinf-refusal");
+            for (name, frame) in [("good.tif", UTM), ("bad.tif", frame)] {
+                let dem: Vec<f32> = (0..frame.cells()).map(|i| 5000.0 - i as f32).collect();
+                frame.write(dir.join(name), DataType::F32, -9999.0, &dem);
+            }
+            let args = format!("pipeline --dinf --geodesic-area {outputs} {area} -z");
+            let before = files(&dir);
+            refused(&dir, &format!("{args} bad.tif"), reason);
+            assert!(files(&dir) == before, "{reason}: {area} wrote a file");
+
+            ok(&dir, &format!("{args} good.tif"));
+            let before = files(&dir);
+            assert!(before.len() >= 6, "{} files", before.len());
+            refused(&dir, &format!("{args} bad.tif"), reason);
+            assert!(files(&dir) == before, "{reason}: {area} changed a file");
+
+            // The angles alone have no area to refuse.
+            let args = format!("pipeline --dinf --geodesic-area {outputs} -z bad.tif");
+            assert_eq!(ok(&dir, &args), "", "{reason}");
+        }
+    }
+}
+
+/// Without the option there is one warning, whichever areas are written.
+#[test]
+fn pipeline_warns_once_about_an_area() {
+    let dir = directory("dinf-warning");
+    for (frame, text) in [
+        (WEB_MERCATOR, "does not preserve area here"),
+        (geographic(1.0), "warning: geographic CRS"),
+    ] {
+        let dem: Vec<f32> = (0..frame.cells()).map(|i| 5000.0 - i as f32).collect();
+        frame.write(dir.join("dem.tif"), DataType::F32, -9999.0, &dem);
+        for area in [
+            "-sca sca.tif",
+            "--sca-nc nc.tif",
+            "-sca sca.tif --sca-nc nc.tif",
+        ] {
+            let args = format!("pipeline --dinf -z dem.tif -fel fel.tif -ang ang.tif {area}");
+            let message = ok(&dir, &args);
+            assert_eq!(message.lines().count(), 1, "{area}: {message}");
+            assert!(message.contains(text), "{area}: {message}");
+        }
+    }
+}
+
 #[test]
 fn single_cells_and_nodata_grids() {
     let dir = directory("geodesic-corners");

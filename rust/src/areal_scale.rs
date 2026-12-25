@@ -259,6 +259,36 @@ mod tests {
         assert!(check([0.0, 10.0, 0.0, 0.0, 2.0e4, -10.0]).is_err());
     }
 
+    /// Grids 10 m inside and outside 2%, on both sides of 1. Areas are too large
+    /// in Web Mercator, here 6.6 degrees from the equator, and too small in a
+    /// polar stereographic CRS nearer the pole than its latitude of true scale.
+    /// The positions and ratios are from PROJ 9.8.1.
+    #[test]
+    fn the_limit_is_two_percent_above_and_below() {
+        let small = |epsg, y: f64| {
+            let crs = SpatialRef::from_epsg(epsg).unwrap();
+            require_area_true([-1.0, 1.0, 0.0, y + 1.0, 0.0, -1.0], (2, 2), &crs)
+        };
+        assert_eq!(small(3857, 735_317.0), Ok(1.0));
+        assert_eq!(small(3413, -1_786_420.1), Ok(1.0));
+        for (result, least, most) in [
+            (small(3857, 735_337.0), 1.020_000_36, 1.020_000_36),
+            (small(3413, -1_786_400.1), 0.979_999_55, 0.979_999_55),
+            // A square of 10 km at 80 N.
+            (
+                check("EPSG:3413", 0.0, -1_090_000.0),
+                0.954_920_35,
+                0.955_188_58,
+            ),
+        ] {
+            let Err(NotAreaTrue::Distorted { low, high, .. }) = result else {
+                panic!("accepted {least} to {most}");
+            };
+            assert!((low - least).abs() < 1e-6, "{low} {least}");
+            assert!((high - most).abs() < 1e-6, "{high} {most}");
+        }
+    }
+
     #[test]
     fn refuses_a_crs_without_a_plane() {
         let site = r#"ENGCRS["site",EDATUM["site"],CS[Cartesian,2],AXIS["x",east],AXIS["y",north],LENGTHUNIT["metre",1]]"#;

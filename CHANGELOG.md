@@ -13,12 +13,17 @@
   Reproject such a DEM and run it again. State Plane, UTM and equal-area DEMs in
   their areas of use were right, and their output is unchanged.
 - `areadinf`, `pipeline --dinf` and `streamnet` warn on stderr on such a DEM and
-  keep C++ TauDEM's planar values. `--geodesic-area` is refused there, and
-  `--cell-area-sqft` warns unless it is within 2% of the true area of each cell.
-- `pipeline --cog-dir` reports a CRS it cannot use before it computes or writes
-  anything. In memory it did so at the end, after writing other outputs.
-- In the library, `cog::cell_area_sqft` also takes the grid's size and returns
-  `areal_scale::NotAreaTrue`; `areal_scale::require_area_true` is the check.
+  keep C++ TauDEM's planar values. `--geodesic-area` is refused there.
+- `pipeline --cell-area-sqft` is still used as given. It warns on a geographic
+  DEM, and on a DEM that fails the check above if the given area is more than 2%
+  off the true area of any cell. On every other DEM any value is used without a
+  message, also one that is not the area of the DEM's cells.
+- `pipeline --cog-dir` and `pipeline --dinf --geodesic-area` report a CRS they
+  cannot use before they compute or write anything. In memory `--cog-dir` did so
+  at the end, after writing other outputs.
+- In the library, `cog::checked_cell_area_sqft` gives the cell area after this
+  check, and `areal_scale::require_area_true` is the check. `cog::cell_area_sqft`
+  is unchanged but deprecated: it gives the area on the map.
 - terrio moves to the CLB fork's `main` at `2e4bfa30` (still `0.15.0`; adds
   opengeos/terrio main `24ced228` and a geometry-validation fix). No source
   change and no dependency change besides terrio and terrio-crs themselves.

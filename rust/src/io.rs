@@ -144,11 +144,12 @@ impl Raster {
     }
 
     /// The cell area in square feet for areas in square miles: `given`
-    /// (`--cell-area-sqft`), else that of the geotransform and the CRS. Warns
-    /// when `given` is not the true area of every cell.
+    /// (`--cell-area-sqft`) as it is, else that of the geotransform and the CRS.
+    /// Warns about `given` on a geographic grid, and on a grid that does not
+    /// preserve area if it is not the true area of every cell.
     pub fn cell_area_sqft(&self, given: Option<f64>) -> Result<f64> {
         let (transform, crs) = (self.geo_transform, self.header.crs());
-        let computed = cog::cell_area_sqft(transform, self.dimensions(), &crs);
+        let computed = cog::checked_cell_area_sqft(transform, self.dimensions(), &crs);
         let Some(given) = given else {
             return computed.map_err(|error| {
                 // No single area is right where the CRS does not preserve area.

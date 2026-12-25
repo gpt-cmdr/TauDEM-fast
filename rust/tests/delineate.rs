@@ -417,6 +417,22 @@ fn web_mercator_is_refused_where_areas_are_written() {
     ok(&utm, &polygonize.split_whitespace().collect::<Vec<_>>());
 }
 
+/// Nearer the pole than its latitude of true scale, a polar stereographic CRS
+/// makes areas too small: 0.955 times at 80 N.
+#[test]
+fn areas_that_are_too_small_are_refused_too() {
+    let dir = directory("delineate_polar");
+    write_dem_at(&dir, 3413, 0.0, -1_087_000.0);
+    for threshold in ["--stream-area-sqmi 0.03", "--thresh 300"] {
+        let args = format!("delineate -z dem.tif --out out {threshold}");
+        let output = run(&dir, &args.split_whitespace().collect::<Vec<_>>());
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args} succeeded");
+        assert!(message.contains("planar area is 0.95"), "{args}: {message}");
+        assert!(!dir.join("out").exists(), "{args}");
+    }
+}
+
 #[test]
 fn dinfinity_tiled_matches_in_memory_and_keeps_d8_network() {
     let dir = directory("delineate_dinfinity");

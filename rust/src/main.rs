@@ -72,9 +72,10 @@ to 100. Pipeline --cog-dir also writes fim-commander's Float32 COGs there
 (nodata -9999): filled_dem.tif, flow_direction.tif,
 flow_accumulation_sqmi.tif (the primary area in square miles) and
 edge_contamination.tif (1 where the checked area is nodata on the DEM).
-The cell area comes from the geotransform and the CRS's linear unit unless
---cell-area-sqft gives it. That needs a projected CRS whose planar areas are
-within 2% of the area on the ground across the DEM, which Web Mercator's are not.
+The cell area comes from the geotransform and the CRS's linear unit. That needs
+a projected CRS whose planar areas are within 2% of the area on the ground at
+nine points of the DEM; Web Mercator passes only near the equator.
+--cell-area-sqft gives the cell area instead and is used as given.
 Threshold -mask includes cells where the raw mask sample is >= 0.
 --profile-json writes phase timings, counters and memory use as JSON.
 --mode tiled runs out of core within --max-memory; auto (the default) runs
@@ -486,21 +487,26 @@ fn run(args: Vec<String>) -> Result<()> {
         std::hint::black_box(area);
         Ok::<(), Box<dyn std::error::Error>>(())
     };
+    // The true cell sizes for a D-infinity area. This warns about the grid or
+    // refuses it, so it runs once, before the first output. Weights replace the
+    // cell size; a pipeline need not write the area.
+    let sca_cells = |raster: &Raster| {
+        let writes = options.contains_key("-sca") || sca_nc.is_some();
+        if writes && !options.contains_key("-wg") {
+            raster.area_cells(geodesic, io::sca_warning)
+        } else {
+            Ok(None)
+        }
+    };
     let write_sca = |timings: &mut Timings,
                      raster: &Raster,
                      grid: Grid,
                      angles: &[f32],
                      nodata: f32,
                      spacing: &[(f64, f64)],
+                     cells: Option<&[(f64, f64)]>,
                      weights: Option<&[f32]>| {
-        // Weights replace the cell size; a pipeline need not write the area.
-        let writes = options.contains_key("-sca") || sca_nc.is_some();
-        let cells = if weights.is_some() || !writes {
-            None
-        } else {
-            raster.area_cells(geodesic, io::sca_warning)?
-        };
-        let dual = || match &cells {
+        let dual = || match cells {
             Some(cells) => try_area_dinf_geodesic(grid, angles, nodata, spacing, cells),
             None => try_area_dinf_dual(grid, angles, nodata, spacing, weights),
         };
@@ -658,6 +664,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 weights.elevations()
             })
             .transpose()?;
+        let true_cells = sca_cells(&raster)?;
         drop(reading);
         timings.read = total.elapsed();
         write_sca(
@@ -667,6 +674,7 @@ fn run(args: Vec<String>) -> Result<()> {
             &angles,
             raster.nodata(),
             &spacing,
+            true_cells.as_deref(),
             weights.as_deref(),
         )?;
     } else {
@@ -674,6 +682,7 @@ fn run(args: Vec<String>) -> Result<()> {
         let mut valid: Vec<u64> = Vec::new();
         let reading = profile::span("read");
         let mut raster = Raster::open(options[if fill { "-z" } else { "-fel" }])?;
+        let true_cells = sca_cells(&raster)?;
         let (width, height) = raster.dimensions();
         cells = width as u64 * height as u64;
         {
@@ -774,6 +783,7 @@ fn run(args: Vec<String>) -> Result<()> {
                         &flow.angle,
                         ANGLE_NODATA,
                         &spacing,
+                        true_cells.as_deref(),
                         None,
                     )?;
                 }

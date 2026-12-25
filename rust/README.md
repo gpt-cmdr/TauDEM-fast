@@ -183,12 +183,17 @@ any of them is more than 2% off:
 - `pipeline --cell-area-sqft` prints a warning if the given area is more than 2%
   off the true area of any of the cells.
 
-The projection's name does not matter. A Mercator whose latitude of true scale
-is at the site is accepted, and a State Plane zone used far outside its state is
-not. A projection that taudem-fast cannot evaluate counts as unverified. That
-affects a few rare projection methods when the DEM has WKT without an EPSG code;
-assign the code to the DEM. `edge-qa` and `aread8` count cells and accept any CRS
-that they did before.
+`--cell-area-sqft` is always used as given. A geographic DEM gives a warning too.
+On a DEM that passes the check, or that cannot be checked (no CRS, a local one,
+coordinates outside the projection), any value is used without a message.
+
+The projection's name does not matter. Web Mercator passes up to about 6.6
+degrees from the equator. A Mercator whose latitude of true scale is at the site
+passes too, and a State Plane zone used far outside its state does not. A
+projection that taudem-fast cannot evaluate counts as unverified. That affects a
+few rare projection methods when the DEM has WKT without an EPSG code; assign the
+code to the DEM. `edge-qa` and `aread8` count cells and accept any CRS that they
+did before.
 
 ## Distance down to the stream and HAND
 
