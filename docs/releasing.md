@@ -2,25 +2,22 @@
 
 ## Primary path: the release workflow
 
-`.github/workflows/release.yml` builds the release on CLB's self-hosted GitHub
-Actions runners. It runs the same two scripts as the manual path below, with
-Rust 1.99.1 and `Cargo.lock`, from a clean checkout of the triggering commit:
+`.github/workflows/release.yml` builds the release on standard GitHub-hosted
+runners. It runs the same two scripts as the manual path below, with Rust
+1.99.1 and `Cargo.lock`, from a clean checkout of the triggering commit:
 
-- `linux` (`[self-hosted, Linux, X64, clb-ci-linux, slurm]`) runs
-  `scripts/release/build-release.sh`. It produces the static
+- `linux` (`ubuntu-24.04`) runs `scripts/release/build-release.sh`. It produces the static
   `x86_64-unknown-linux-musl` archive and the corresponding-source archive.
-- `windows` (`[self-hosted, Windows, X64, clb-ci-windows]`) runs
-  `scripts/release/build-release.ps1` with PowerShell 7. It produces the
+- `windows` (`windows-latest`) runs `scripts/release/build-release.ps1` with PowerShell 7. It produces the
   `x86_64-pc-windows-msvc` zip with fixed entry timestamps.
 - `assets` checks that a tag matches the `rust/Cargo.toml` version and writes
   `SHA256SUMS` in the same order as `build-release.ps1 -ChecksumsOnly`. It
   uploads the four files as the `release-assets` workflow artifact.
-- `publish` runs only for a tag. It runs on a GitHub-hosted runner so that the
-  `contents: write` token never reaches a shared runner. If the release exists,
-  it uploads the four files and refuses to replace an asset that is already
+- `publish` runs only for a tag. It is the only job with a `contents: write`
+  token. If the release exists, it uploads the four files and refuses to replace an asset that is already
   attached. Otherwise it creates a draft release with them.
 - `crates` runs on `ubuntu-latest` inside the `crates-io` GitHub environment
-  (keeping `CARGO_REGISTRY_TOKEN` off shared self-hosted runners). If
+  (keeping `CARGO_REGISTRY_TOKEN` off shared runners). If
   `CARGO_REGISTRY_TOKEN` is unset, it skips cleanly without failing. When set,
   it stages `taudem-fast-terrio` via `scripts/release/prepare-terrio-crate.py`
   from the pinned `CLB-Engineering-Corporation/terrio` commit, publishes it if
@@ -33,7 +30,7 @@ Rust 1.99.1 and `Cargo.lock`, from a clean checkout of the triggering commit:
   back. It can also be rerun on a tag via
   `gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish_crates=true`.
 - `pypi` runs on `ubuntu-latest` inside the `pypi` GitHub environment (keeping
-  `PYPI_API_TOKEN` off shared self-hosted runners). If `PYPI_API_TOKEN` is
+  `PYPI_API_TOKEN` off shared runners). If `PYPI_API_TOKEN` is
   unset, it skips cleanly without failing. When set, it wraps the verified
   release archives via `scripts/release/build-wheels.py`, runs
   `twine check --strict`, and uploads to PyPI (`--skip-existing`). It can be
@@ -52,8 +49,7 @@ git push origin v0.2.0
 For a dry run, start the workflow manually and leave `upload` off. It builds
 from the selected branch and keeps the assets only as the `release-assets`
 artifact. A pull request that changes `scripts/release/` or the workflow runs
-the same dry run. Pull requests from forks never run on the self-hosted
-runners.
+the same dry run. Pull requests from forks do not run.
 
 ```sh
 gh workflow run release.yml --ref main
