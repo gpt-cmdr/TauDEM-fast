@@ -104,13 +104,14 @@ first and copy it to both.
 
 ## CI and releases
 
-- CI runs only on CLB self-hosted runners (`clb-ci-linux` on Slurm,
-  `clb-ci-windows`). Do not add GitHub-hosted Linux or Windows jobs or hosted
-  fallbacks; the only GitHub-hosted jobs are the release `publish`, `crates`,
-  and `pypi` steps, which keep the `contents: write`, `CARGO_REGISTRY_TOKEN`,
-  and `PYPI_API_TOKEN` credentials away from shared runners. `test.yml` is
-  upstream's Docker workflow; it triggers only on upstream's `Develop` branch
-  and never runs in this fork.
+- CI and release jobs run on standard GitHub-hosted runners (`ubuntu-latest`,
+  `windows-latest`), which are free while this repository is public. The job
+  that builds the shipped Linux binary is pinned to `ubuntu-24.04`. Do not use
+  larger (billed) runners. The release `publish`, `crates`, and `pypi` jobs
+  must stay GitHub-hosted: they keep the `contents: write`,
+  `CARGO_REGISTRY_TOKEN`, and `PYPI_API_TOKEN` credentials away from shared
+  runners. `test.yml` is upstream's Docker workflow; it triggers only on
+  upstream's `Develop` branch and never runs in this fork.
 - Releases follow [docs/releasing.md](docs/releasing.md): bump
   `rust/Cargo.toml`, tag `vX.Y.Z`, let `release.yml` build and draft the
   release, smoke test against the previous release, publish, then build and

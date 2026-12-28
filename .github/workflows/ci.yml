@@ -1,7 +1,7 @@
 name: ci
 
-# Rust CI for taudem-fast (rust/). Every job runs on CLB self-hosted runners; nothing
-# here uses a GitHub-hosted runner and there is no macOS job. Pull requests from forks do
+# Rust CI for taudem-fast (rust/). Every job runs on a standard GitHub-hosted runner, which
+# is free for this public repository; there is no macOS job. Pull requests from forks do
 # not run (the job-level `if`); a maintainer re-runs them from a branch in this repository.
 # Tests use only the synthetic fixtures in rust/tests; no LiDAR or DEM downloads.
 on:
@@ -36,9 +36,9 @@ jobs:
       matrix:
         include:
           - os: linux
-            runner: [self-hosted, Linux, X64, clb-ci-linux, slurm]
+            runner: ubuntu-latest
           - os: windows
-            runner: [self-hosted, Windows, X64, clb-ci-windows]
+            runner: windows-latest
     defaults:
       run:
         shell: bash
@@ -47,27 +47,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # The CLB Windows image's machine-wide rustup home (C:/rust/rustup) can hold a partial toolchain
-      # directory that rustup cannot install over (os error 145). Use a job-private
-      # RUSTUP_HOME there; Cargo's download cache stays shared.
-      - name: Private rustup home (Windows)
-        if: runner.os == 'Windows'
-        run: echo "RUSTUP_HOME=$(cygpath -w "$RUNNER_TEMP/rustup")" >> "$GITHUB_ENV"
-
       - name: Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
 
-      # The CLB Windows image has rustup but no cargo/rustc proxies on PATH. Copies of
-      # rustup.exe named after the tools act as proxies and honour RUSTUP_TOOLCHAIN.
-      - name: Rustup proxies (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          proxies="$RUNNER_TEMP/rustup-proxies"
-          mkdir -p "$proxies"
-          for tool in cargo rustc cargo-fmt rustfmt cargo-clippy clippy-driver; do
-            cp "$(command -v rustup)" "$proxies/$tool.exe"
-          done
-          cygpath -w "$proxies" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          cache-bin: "false"
 
       - name: Toolchain versions
         run: |

@@ -1,7 +1,7 @@
 name: release
 
-# Builds the TauDEM-fast release assets the way docs/releasing.md describes, on CLB
-# self-hosted runners:
+# Builds the TauDEM-fast release assets the way docs/releasing.md describes, on standard
+# GitHub-hosted runners:
 #   taudem-fast-v<version>-x86_64-pc-windows-msvc.zip       (scripts/release/build-release.ps1)
 #   taudem-fast-v<version>-x86_64-unknown-linux-musl.tar.gz (scripts/release/build-release.sh)
 #   taudem-fast-v<version>-source.tar.gz                    (scripts/release/build-release.sh)
@@ -57,7 +57,8 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event_name != 'workflow_dispatch' || (inputs.publish_crates != true && inputs.publish_pypi != true) || inputs.upload == true)
-    runs-on: [self-hosted, Linux, X64, clb-ci-linux, slurm]
+    # Pinned: this job builds a shipped Linux binary, so its image must not change on its own.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,8 +72,6 @@ jobs:
           rustup target add --toolchain 1.99.1 x86_64-unknown-linux-musl
 
       - name: Build, test and package
-        env:
-          CARGO_BUILD_JOBS: "2"
         run: bash scripts/release/build-release.sh "$RUNNER_TEMP/dist"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -89,7 +88,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event_name != 'workflow_dispatch' || (inputs.publish_crates != true && inputs.publish_pypi != true) || inputs.upload == true)
-    runs-on: [self-hosted, Windows, X64, clb-ci-windows]
+    runs-on: windows-latest
     timeout-minutes: 90
     defaults:
       run:
@@ -100,42 +99,10 @@ jobs:
           ref: ${{ inputs.tag || github.sha }}
           persist-credentials: false
 
-      # The CLB Windows image's machine-wide rustup home (C:/rust/rustup) can hold a partial toolchain
-      # directory that rustup cannot install over (os error 145). Use a job-private
-      # RUSTUP_HOME; Cargo's download cache stays shared.
-      - name: Private rustup home
-        run: echo "RUSTUP_HOME=$(cygpath -w "$RUNNER_TEMP/rustup")" >> "$GITHUB_ENV"
-
       - name: Rust toolchain
         run: |
           rustup toolchain install 1.99.1 --profile minimal
           rustup target add --toolchain 1.99.1 x86_64-pc-windows-msvc
-
-      # The CLB Windows image has rustup but no cargo/rustc proxies on PATH; the release
-      # script calls `cargo +1.99.1`. Copies of rustup.exe named after the tools are proxies.
-      - name: Rustup proxies
-        run: |
-          proxies="$RUNNER_TEMP/rustup-proxies"
-          mkdir -p "$proxies"
-          for tool in cargo rustc; do cp "$(command -v rustup)" "$proxies/$tool.exe"; done
-          cygpath -w "$proxies" >> "$GITHUB_PATH"
-
-      # build-release.ps1 needs PowerShell 7.4+. The CLB template ships 7.7.0; otherwise
-      # fetch the pinned, checksummed portable build.
-      - name: PowerShell 7
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
-          if ($pwsh -and $pwsh.Version -ge [version]'7.4') { "pwsh $($pwsh.Version) at $($pwsh.Source)"; return }
-          $zip = Join-Path $env:RUNNER_TEMP 'PowerShell-7.7.0-win-x64.zip'
-          Invoke-WebRequest -UseBasicParsing 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip' -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '7C74E03B20A75B59715847439D046A6214B1863EE79B187872980F139BB4A05F') { throw 'PowerShell checksum mismatch' }
-          $dest = Join-Path $env:RUNNER_TEMP 'pwsh'
-          New-Item -ItemType Directory -Force $dest | Out-Null
-          tar -xf $zip -C $dest
-          if ($LASTEXITCODE) { throw "tar exit $LASTEXITCODE" }
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dest
 
       - name: Build, test and package
         shell: pwsh
@@ -151,7 +118,7 @@ jobs:
   assets:
     name: assemble SHA256SUMS
     needs: [linux, windows]
-    runs-on: [self-hosted, Linux, X64, clb-ci-linux, slurm]
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -211,9 +178,7 @@ jobs:
     name: publish to GitHub release
     needs: assets
     if: (github.ref_type == 'tag' || inputs.tag != '') && (github.event_name == 'push' || inputs.upload == true)
-    # As in the other CLB-runner repositories, publishing stays GitHub-hosted: the
-    # contents:write token never reaches a shared self-hosted runner, and hosted minutes
-    # are free for this public repository. It only uploads the files built above.
+    # Only this job has contents:write. It uploads the files built above and builds nothing.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -250,7 +215,7 @@ jobs:
 
   # Publishes Rust crates to crates.io in dependency order (`taudem-fast-terrio`,
   # then `taudem-fast`) using the `crates-io` environment's CARGO_REGISTRY_TOKEN.
-  # Runs on ubuntu-latest so publish tokens never touch a shared self-hosted runner.
+  # Runs on a GitHub-hosted runner, so publish tokens never touch a shared runner.
   # Skips cleanly if CARGO_REGISTRY_TOKEN is unset; already-published crate versions
   # are skipped idempotently, and transient 429 / index-propagation errors are retried.
   crates:
@@ -391,7 +356,7 @@ jobs:
 
   # Wraps verified GitHub release archives into PyPI wheels (`scripts/release/build-wheels.py`),
   # checks them with `twine check --strict`, and uploads via `PYPI_API_TOKEN` in the `pypi`
-  # environment. Runs on ubuntu-latest so publish tokens never touch a shared self-hosted
+  # environment. Runs on a GitHub-hosted runner, so publish tokens never touch a shared
   # runner. Skips cleanly when PYPI_API_TOKEN is unset so it can be rerun later via
   # `workflow_dispatch` with `tag=vX.Y.Z` and `publish_pypi=true`.
   pypi:
