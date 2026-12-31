@@ -8,7 +8,9 @@ Install from crates.io with `cargo install taudem-fast` (or add the `taudem_fast
 library with `cargo add taudem-fast`), or build from source with
 `cargo build --release --locked` from this directory. The executable is
 `target/release/taudem-fast` (`.exe` on Windows). Set `RAYON_NUM_THREADS` to
-limit the number of compute and GeoTIFF worker threads.
+limit the number of compute and GeoTIFF worker threads. After 0.1.2 the Windows
+program in a GitHub release and in the PyPI wheel is signed by CLB Engineering
+Corporation; one you build yourself is not.
 
 ```text
 taudem-fast pitremove -z dem.tif -fel fel.tif [-4] [-depmask mask.tif]

@@ -104,9 +104,30 @@ jobs:
       run:
         shell: bash
     steps:
+      # `signing` admits this run by its own ref, not by the `tag` input, which can name any branch or
+      # pull request. A run that signs takes only a real `v*` tag from it.
+      - name: Choose the source
+        id: source
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag=${INPUT_TAG#refs/tags/}
+          if [[ -z $INPUT_TAG ]]; then
+            ref=$GITHUB_SHA
+          elif [[ $SIGN != true ]]; then
+            ref=$INPUT_TAG
+          elif [[ $tag =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+            ref=refs/tags/$tag
+          else
+            echo "Refusing to sign $INPUT_TAG: not a v* tag" >&2
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.sha }}
+          ref: ${{ steps.source.outputs.ref }}
           persist-credentials: false
 
       - name: Rust toolchain
