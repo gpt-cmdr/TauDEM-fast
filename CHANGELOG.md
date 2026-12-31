@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `taudem-fast.exe` in the Windows zip and wheel is signed by CLB Engineering Corporation.
 - Fix areas on a DEM whose projection does not preserve area. `delineate`,
   `polygonize` and `pipeline --cog-dir` took a cell's planar area as its area on
   the ground. In Web Mercator (EPSG:3857) their square miles were 1.3 times too

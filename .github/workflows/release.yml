@@ -14,6 +14,10 @@ name: release
 # A pull request that changes the packaging runs the binary build as a dry run
 # (never from forks). Publishing never replaces an asset that is already on a
 # release (no --clobber); a missing release is created as a draft.
+#
+# On `v*` tags and `main`, taudem-fast.exe is signed as CLB Engineering Corporation with Azure
+# Artifact Signing. There is no key: Azure trusts this repository's `signing` environment, and that
+# environment admits only `main` and `v*` tags. Other runs build unsigned.
 on:
   push:
     tags: ["v*"]
@@ -90,6 +94,12 @@ jobs:
       (github.event_name != 'workflow_dispatch' || (inputs.publish_crates != true && inputs.publish_pypi != true) || inputs.upload == true)
     runs-on: windows-latest
     timeout-minutes: 90
+    environment: ${{ github.repository == 'gpt-cmdr/TauDEM-fast' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && 'signing' || '' }}
+    permissions:
+      contents: read
+      id-token: write # to sign in to Azure without a password
+    env:
+      SIGN: ${{ github.repository == 'gpt-cmdr/TauDEM-fast' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') }}
     defaults:
       run:
         shell: bash
@@ -107,6 +117,68 @@ jobs:
       - name: Build, test and package
         shell: pwsh
         run: ./scripts/release/build-release.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'dist')
+
+      # The PyPI wheel takes its program from this zip, so it is signed too.
+      - name: Unpack the program to sign
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: Expand-Archive -LiteralPath (Get-Item "$env:RUNNER_TEMP/dist/*.zip").FullName -DestinationPath signing
+
+      - name: Sign in to Azure
+        if: env.SIGN == 'true'
+        uses: Azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Sign as CLB Engineering Corporation
+        if: env.SIGN == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: clbengineering
+          certificate-profile-name: clb-public-trust
+          files-folder: ${{ github.workspace }}\signing
+          files-folder-filter: exe,dll,pyd
+          files-folder-recurse: true
+          file-digest: SHA256
+          # The certificate lasts three days; the time stamp keeps the signature valid after that.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # Use only the sign-in above.
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+
+      - name: Put the signed program into the zip and check it
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $archive = (Get-Item "$env:RUNNER_TEMP/dist/*.zip").FullName
+          $zip = [IO.Compression.ZipFile]::Open($archive, 'Update')
+          $unsigned = $zip.GetEntry('taudem-fast.exe')
+          $time = $unsigned.LastWriteTime
+          $unsigned.Delete()
+          $signed = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Get-Item signing/taudem-fast.exe).FullName, 'taudem-fast.exe')
+          $signed.LastWriteTime = $time
+          $zip.Dispose()
+          Expand-Archive -LiteralPath $archive -DestinationPath shipped
+          $programs = @(Get-ChildItem shipped -Recurse -File -Include *.exe, *.dll, *.pyd)
+          if (!$programs) { throw 'no programs found' }
+          foreach ($program in $programs) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $program.FullName
+            $who = $signature.SignerCertificate.Subject
+            if ($signature.Status -ne 'Valid') { throw "$($program.Name): $($signature.Status), $($signature.StatusMessage)" }
+            if ($who -notlike 'CN=CLB Engineering Corporation,*') { throw "$($program.Name): signed by $who" }
+            if (!$signature.TimeStamperCertificate) { throw "$($program.Name): no time stamp" }
+            "$($program.Name): signed by $who"
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
