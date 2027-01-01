@@ -33,7 +33,9 @@ by default.
 Or download the Windows x64 ZIP or Linux x64 tarball and `SHA256SUMS` from
 [GitHub Releases](https://github.com/gpt-cmdr/TauDEM-fast/releases). Verify the
 archive with `Get-FileHash -Algorithm SHA256 <archive>` (PowerShell) or
-`sha256sum -c SHA256SUMS --ignore-missing` (Linux). Extract it, put the directory
+`sha256sum -c SHA256SUMS --ignore-missing` (Linux). After 0.1.2 the Windows program is signed: Windows names
+the publisher **CLB Engineering Corporation**, and can still warn about a new version until enough people
+have used it. Extract it, put the directory
 on your PATH, and run `taudem-fast --version`. The Linux executable is
 statically linked with musl.
 

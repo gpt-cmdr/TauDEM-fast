@@ -9,7 +9,9 @@ runners. It runs the same two scripts as the manual path below, with Rust
 - `linux` (`ubuntu-24.04`) runs `scripts/release/build-release.sh`. It produces the static
   `x86_64-unknown-linux-musl` archive and the corresponding-source archive.
 - `windows` (`windows-latest`) runs `scripts/release/build-release.ps1` with PowerShell 7. It produces the
-  `x86_64-pc-windows-msvc` zip with fixed entry timestamps.
+  `x86_64-pc-windows-msvc` zip with fixed entry timestamps. On a `v*` tag and on `main` it then signs
+  `taudem-fast.exe` in the zip as CLB Engineering Corporation (Azure Artifact Signing, environment
+  `signing`). The PyPI wheel takes its program from that zip. The manual path below does not sign.
 - `assets` checks that a tag matches the `rust/Cargo.toml` version and writes
   `SHA256SUMS` in the same order as `build-release.ps1 -ChecksumsOnly`. It
   uploads the four files as the `release-assets` workflow artifact.
